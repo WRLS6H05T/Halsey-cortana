@@ -1,5 +1,7 @@
 # Halsey Cortana
 
+[**Download the tablet app (APK)**](https://github.com/WRLS6H05T/Halsey-cortana/releases/download/build-1/Cortana-1.0.apk)
+
 Cortana is a second local voice. She talks with Halsey's brain on the PC and
 she can control an Android tablet on the same Wi-Fi. All the work runs on the
 PC: the model, the speech and the tablet orders. No cloud and no key.
@@ -67,8 +69,10 @@ screen to change the address.
 
 ## The Android app
 
-Install `apk/Cortana-1.0.apk` on the tablet. You can copy the file to the
-tablet, or use a cable:
+Tap [Cortana-1.0.apk](https://github.com/WRLS6H05T/Halsey-cortana/releases/download/build-1/Cortana-1.0.apk)
+to download the app. It is also in the
+[release page](https://github.com/WRLS6H05T/Halsey-cortana/releases/tag/build-1)
+and in the `apk/` folder. You can copy the file to the tablet, or use a cable:
 
 ```
 adb install apk/Cortana-1.0.apk
