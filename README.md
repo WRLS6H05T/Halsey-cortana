@@ -1,6 +1,6 @@
 # Halsey Cortana
 
-[**Download the tablet app (APK)**](https://github.com/WRLS6H05T/Halsey-cortana/releases/download/build-1/Cortana-1.0.apk)
+[**Download the tablet app (APK)**](https://github.com/WRLS6H05T/Halsey-cortana/releases/download/build-2/Cortana-1.1.apk)
 
 Cortana is a second local voice. She talks with Halsey's brain on the PC and
 she can control an Android tablet on the same Wi-Fi. All the work runs on the
@@ -69,17 +69,21 @@ screen to change the address.
 
 ## The Android app
 
-Tap [Cortana-1.0.apk](https://github.com/WRLS6H05T/Halsey-cortana/releases/download/build-1/Cortana-1.0.apk)
+Tap [Cortana-1.1.apk](https://github.com/WRLS6H05T/Halsey-cortana/releases/download/build-2/Cortana-1.1.apk)
 to download the app. It is also in the
-[release page](https://github.com/WRLS6H05T/Halsey-cortana/releases/tag/build-1)
+[release page](https://github.com/WRLS6H05T/Halsey-cortana/releases/tag/build-2)
 and in the `apk/` folder. You can copy the file to the tablet, or use a cable:
 
 ```
-adb install apk/Cortana-1.0.apk
+adb install apk/Cortana-1.1.apk
 ```
 
 It is a debug build, so Android may ask you to allow installs from this
 source. Start it, type the PC address, and press Open.
+
+The address stays at the top of the screen. Press **Set** to change it and
+**Reload** to try again. If the page does not load, the app shows the steps
+and the reason, not a black screen.
 
 To change the app, open the `android/` folder in Android Studio. It was
 built here with JDK 17 and Gradle 8.13. The app was not run on a tablet

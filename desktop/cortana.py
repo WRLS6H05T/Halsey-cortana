@@ -331,7 +331,9 @@ def serve():
         print("Cannot open %s:%d: %s" % (host, port, exc))
         return 1
     print("Cortana page: http://%s:%d/" % (host, port))
-    print("Open it in the tablet browser. Ctrl+C stops it.")
+    print("Type this address in the tablet app, or open it in the browser.")
+    print("If the tablet cannot open it, let Python through the Windows"
+          " firewall (private network). Ctrl+C stops it.")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
