@@ -10,6 +10,7 @@ PC: the model, the speech and the tablet orders. No cloud and no key.
 | --- | --- |
 | `desktop/` | The Cortana window on the PC, the model link, the voice and the tablet control. |
 | `android/` | A small Android app for the tablet. It shows the page that the PC serves. |
+| `apk/` | The built app, ready to install on the tablet. |
 
 The tablet app is a WebView. All answers come from the PC, so the tablet
 needs no model and no storage.
@@ -66,9 +67,19 @@ screen to change the address.
 
 ## The Android app
 
-Open the `android/` folder in Android Studio and build the app. There is no
-APK in this repo: it is source only, and it has not been built or run on a
-tablet yet.
+Install `apk/Cortana-1.0.apk` on the tablet. You can copy the file to the
+tablet, or use a cable:
+
+```
+adb install apk/Cortana-1.0.apk
+```
+
+It is a debug build, so Android may ask you to allow installs from this
+source. Start it, type the PC address, and press Open.
+
+To change the app, open the `android/` folder in Android Studio. It was
+built here with JDK 17 and Gradle 8.13. The app was not run on a tablet
+yet, because no tablet is connected to this PC.
 
 ## Settings
 
