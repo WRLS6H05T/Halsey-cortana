@@ -321,17 +321,38 @@ def lan_ip():
         sock.close()
 
 
+def lan_ips():
+    """Every address this PC has on the local network."""
+    found = []
+    try:
+        for card in socket.getaddrinfo(socket.gethostname(), None,
+                                       socket.AF_INET):
+            address = card[4][0]
+            if not address.startswith("127.") and address not in found:
+                found.append(address)
+    except OSError:
+        pass
+    main = lan_ip()
+    if main != "127.0.0.1" and main not in found:
+        found.insert(0, main)
+    return found
+
+
 def serve():
-    """Serve the page for the tablet browser."""
-    host = lan_ip()
+    """Serve the page for the tablet. The tablet finds it by itself."""
     port = int(os.environ.get("CORTANA_PORT", "8756"))
     try:
-        server = ThreadingHTTPServer((host, port), Page)
+        # All network cards, so the tablet can always reach this PC.
+        server = ThreadingHTTPServer(("0.0.0.0", port), Page)
     except OSError as exc:
-        print("Cannot open %s:%d: %s" % (host, port, exc))
+        print("Cannot open port %d: %s" % (port, exc))
         return 1
-    print("Cortana page: http://%s:%d/" % (host, port))
-    print("Type this address in the tablet app, or open it in the browser.")
+    print("Cortana page on port %d. The tablet app finds it by itself."
+          % port)
+    for address in lan_ips():
+        print("  http://%s:%d/" % (address, port))
+    print("Press Find in the tablet app. If that fails, open one of the"
+          " addresses above in the tablet browser.")
     print("If the tablet cannot open it, let Python through the Windows"
           " firewall (private network). Ctrl+C stops it.")
     try:

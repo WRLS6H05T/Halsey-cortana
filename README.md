@@ -1,6 +1,6 @@
 # Halsey Cortana
 
-[**Download the tablet app (APK)**](https://github.com/WRLS6H05T/Halsey-cortana/releases/download/build-2/Cortana-1.1.apk)
+[**Download the tablet app (APK)**](https://github.com/WRLS6H05T/Halsey-cortana/releases/download/build-3/Cortana-2.0.apk)
 
 Cortana is a second local voice. She talks with Halsey's brain on the PC and
 she can control an Android tablet on the same Wi-Fi. All the work runs on the
@@ -36,11 +36,12 @@ No Python packages are needed. The voice uses the Windows speech engine.
 ```
 python desktop/cortana.py            the window
 python desktop/cortana.py --check    brain, adb and the tablet
-python desktop/cortana.py --serve    the page for the tablet browser
+python desktop/cortana.py --serve    the page for the tablet
 ```
 
-`--serve` prints the address to open on the tablet, for example
-`http://192.168.1.213:8756/`.
+`--serve` listens on all network cards and prints the address to open, for
+example `http://192.168.1.213:8756/`. Keep it running while you use the
+tablet.
 
 ## Tablet orders
 
@@ -64,26 +65,36 @@ Type these in the window. Anything else goes to the model.
    `adb pair <ip:port> <code>`
 3. In the Cortana window, type `connect <ip>`.
 
-The tablet app asks for the PC address on the first start. Long press the
-screen to change the address.
-
 ## The Android app
 
-Tap [Cortana-1.1.apk](https://github.com/WRLS6H05T/Halsey-cortana/releases/download/build-2/Cortana-1.1.apk)
+Tap [Cortana-2.0.apk](https://github.com/WRLS6H05T/Halsey-cortana/releases/download/build-3/Cortana-2.0.apk)
 to download the app. It is also in the
-[release page](https://github.com/WRLS6H05T/Halsey-cortana/releases/tag/build-2)
+[release page](https://github.com/WRLS6H05T/Halsey-cortana/releases/tag/build-3)
 and in the `apk/` folder. You can copy the file to the tablet, or use a cable:
 
 ```
-adb install apk/Cortana-1.1.apk
+adb install apk/Cortana-2.0.apk
 ```
 
 It is a debug build, so Android may ask you to allow installs from this
-source. Start it, type the PC address, and press Open.
+source. You do not type an address. The app looks at every address on the
+Wi-Fi, opens the first one that serves the Cortana page, and shows it.
 
-The address stays at the top of the screen. Press **Set** to change it and
-**Reload** to try again. If the page does not load, the app shows the steps
+- **Find** looks again.
+- **Set** types an address by hand, if the search finds nothing.
+- **Reload** opens the saved address again.
+
+The saved address stays at the top of the screen. The app tries it first, so
+the next start is fast. If the page does not open, the app shows the steps
 and the reason, not a black screen.
+
+On the PC, start `python desktop/cortana.py --serve` first. If the tablet
+finds nothing, let Python through the Windows firewall on the private
+network:
+
+```
+netsh advfirewall firewall add rule name="Cortana page" dir=in action=allow protocol=TCP localport=8756
+```
 
 To change the app, open the `android/` folder in Android Studio. It was
 built here with JDK 17 and Gradle 8.13. The app was not run on a tablet

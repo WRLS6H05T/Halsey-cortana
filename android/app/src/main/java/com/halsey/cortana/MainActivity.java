@@ -10,6 +10,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -18,18 +19,39 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
 /**
  * The tablet side. It shows the page that the PC serves, so all the thinking
- * stays on the PC. The bar on top always shows the address, so the screen is
- * never empty: it can always ask for the address or reload.
+ * stays on the PC.
+ *
+ * It finds the PC by itself: it looks at every address on this Wi-Fi for the
+ * Cortana page and opens the first one that answers. The owner does not type
+ * an address. The saved address is tried first, so the next start is instant.
  */
 public class MainActivity extends Activity {
 
     private static final String KEY = "address";
+    private static final int PORT = 8756;
+    private static final String MARK = "<title>Cortana</title>";
 
     private WebView web;
     private TextView where;
     private SharedPreferences prefs;
+    private boolean searching;
+    private boolean autoSearched;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -50,11 +72,11 @@ public class MainActivity extends Activity {
         where.setTextColor(0xFF6F8A99);
         where.setTextSize(14);
         where.setSingleLine(true);
-        where.setText("No PC address yet");
+        where.setText("Looking for the PC...");
         bar.addView(where, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bar.addView(button("Find", v -> find()));
         bar.addView(button("Set", v -> askAddress()));
-        bar.addView(button("Reload", v -> load()));
 
         web = new WebView(this);
         WebSettings settings = web.getSettings();
@@ -67,7 +89,17 @@ public class MainActivity extends Activity {
             public void onReceivedError(WebView view, WebResourceRequest request,
                                         WebResourceError error) {
                 if (request.isForMainFrame()) {
-                    showHelp(String.valueOf(error.getDescription()));
+                    failed(String.valueOf(error.getDescription()));
+                }
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view,
+                                            WebResourceRequest request,
+                                            WebResourceResponse response) {
+                if (request.isForMainFrame()) {
+                    failed("The PC answered with code "
+                            + response.getStatusCode() + ".");
                 }
             }
         });
@@ -81,10 +113,10 @@ public class MainActivity extends Activity {
 
         String address = prefs.getString(KEY, "");
         if (address.isEmpty()) {
-            showHelp("The PC address is not set.");
-            askAddress();
+            find();
         } else {
-            load();
+            where.setText(address);
+            web.loadUrl(address);
         }
     }
 
@@ -97,14 +129,122 @@ public class MainActivity extends Activity {
         return button;
     }
 
-    private void load() {
-        String address = prefs.getString(KEY, "");
-        if (address.isEmpty()) {
-            showHelp("The PC address is not set.");
+    /** The page did not open. Say why, then look for the PC once by itself. */
+    private void failed(String reason) {
+        showHelp(reason);
+        if (!autoSearched) {
+            autoSearched = true;
+            find();
+        }
+    }
+
+    /** Look for the Cortana page on this Wi-Fi, then open it. */
+    private void find() {
+        if (searching) {
             return;
         }
-        where.setText(address);
-        web.loadUrl(address);
+        searching = true;
+        where.setText("Looking for the PC...");
+        web.loadDataWithBaseURL(null, waiting(), "text/html", "utf-8", null);
+        new Thread(() -> {
+            String found = search();
+            runOnUiThread(() -> {
+                searching = false;
+                if (found == null) {
+                    showHelp("No PC with Cortana answered on this Wi-Fi.");
+                    return;
+                }
+                prefs.edit().putString(KEY, found).apply();
+                where.setText(found);
+                web.loadUrl(found);
+            });
+        }).start();
+    }
+
+    /** Every address on the local network, with the port, is asked at once. */
+    private String search() {
+        List<String> bases = localBases();
+        if (bases.isEmpty()) {
+            return null;
+        }
+        ExecutorService pool = Executors.newFixedThreadPool(32);
+        AtomicReference<String> hit = new AtomicReference<>();
+        for (String base : bases) {
+            for (int i = 1; i < 255; i++) {
+                final String url = "http://" + base + "." + i + ":" + PORT + "/";
+                pool.execute(() -> {
+                    if (hit.get() != null) {
+                        return;
+                    }
+                    if (probe(url) != null) {
+                        hit.compareAndSet(null, url);
+                    }
+                });
+            }
+        }
+        pool.shutdown();
+        try {
+            pool.awaitTermination(20, TimeUnit.SECONDS);
+        } catch (InterruptedException exc) {
+            Thread.currentThread().interrupt();
+        }
+        return hit.get();
+    }
+
+    /** The answer, if this address is the Cortana page. */
+    private String probe(String url) {
+        HttpURLConnection link = null;
+        try {
+            link = (HttpURLConnection) new URL(url).openConnection();
+            link.setConnectTimeout(400);
+            link.setReadTimeout(700);
+            link.setUseCaches(false);
+            if (link.getResponseCode() != 200) {
+                return null;
+            }
+            StringBuilder text = new StringBuilder();
+            try (InputStream in = link.getInputStream()) {
+                byte[] buf = new byte[1024];
+                int n;
+                while (text.length() < 4096 && (n = in.read(buf)) > 0) {
+                    text.append(new String(buf, 0, n, "utf-8"));
+                }
+            }
+            return text.toString().contains(MARK) ? url : null;
+        } catch (Exception exc) {
+            return null;
+        } finally {
+            if (link != null) {
+                link.disconnect();
+            }
+        }
+    }
+
+    /** The first three numbers of every address this tablet has. */
+    private List<String> localBases() {
+        List<String> bases = new ArrayList<>();
+        try {
+            for (NetworkInterface card
+                    : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (!card.isUp() || card.isLoopback()) {
+                    continue;
+                }
+                for (InterfaceAddress one : card.getInterfaceAddresses()) {
+                    InetAddress address = one.getAddress();
+                    if (address == null || address.getAddress().length != 4) {
+                        continue;
+                    }
+                    String text = address.getHostAddress();
+                    String base = text.substring(0, text.lastIndexOf('.'));
+                    if (!bases.contains(base)) {
+                        bases.add(base);
+                    }
+                }
+            }
+        } catch (Exception exc) {
+            // No network: the search returns nothing and the help page shows.
+        }
+        return bases;
     }
 
     private void askAddress() {
@@ -115,8 +255,9 @@ public class MainActivity extends Activity {
         field.setSelection(field.getText().length());
         new AlertDialog.Builder(this)
                 .setTitle("PC address")
-                .setMessage("Start this on the PC first: python cortana.py --serve"
-                        + "\nThen type the address that the PC shows.")
+                .setMessage("The app finds the PC by itself. Type an address"
+                        + " only if it does not."
+                        + "\nStart this on the PC first: python cortana.py --serve")
                 .setView(field)
                 .setPositiveButton("Open", (dialog, which) -> {
                     String url = field.getText().toString().trim();
@@ -127,20 +268,31 @@ public class MainActivity extends Activity {
                         url = "http://" + url;
                     }
                     prefs.edit().putString(KEY, url).apply();
-                    load();
+                    where.setText(url);
+                    web.loadUrl(url);
                 })
                 .setNegativeButton("Cancel", null)
                 .show();
     }
 
+    private String waiting() {
+        return "<html><head><meta name='viewport' "
+                + "content='width=device-width, initial-scale=1'>"
+                + "<title>Cortana search</title></head>"
+                + "<body style='background:#0b1c26;color:#d8eef8;"
+                + "font:20px monospace;padding:24px;line-height:1.6'>"
+                + "<h2 style='color:#35d0ff'>Cortana</h2>"
+                + "<p>Looking for the PC on this Wi-Fi...</p>"
+                + "<p style='color:#6f8a99'>This takes a few seconds.</p>"
+                + "</body></html>";
+    }
+
     /** A page with the steps, so a failed load is never a black screen. */
     private void showHelp(String reason) {
-        String address = prefs.getString(KEY, "");
-        if (!address.isEmpty()) {
-            where.setText(address);
-        }
+        where.setText("PC not found");
         String html = "<html><head><meta name='viewport' "
-                + "content='width=device-width, initial-scale=1'></head>"
+                + "content='width=device-width, initial-scale=1'>"
+                + "<title>Cortana help</title></head>"
                 + "<body style='background:#0b1c26;color:#d8eef8;"
                 + "font:18px monospace;padding:22px;line-height:1.6'>"
                 + "<h2 style='color:#35d0ff'>Cortana</h2>"
@@ -148,10 +300,12 @@ public class MainActivity extends Activity {
                 + "<p style='color:#6f8a99'>" + escape(reason) + "</p>"
                 + "<p>1. On the PC, run:<br><b>python cortana.py --serve</b></p>"
                 + "<p>2. Keep the tablet and the PC on the same Wi-Fi.</p>"
-                + "<p>3. Press <b>Set</b> and type the address the PC shows,"
-                + " for example:<br><b>http://192.168.1.213:8756/</b></p>"
+                + "<p>3. Press <b>Find</b> to look again.</p>"
                 + "<p>4. If it still fails, let Python through the Windows"
-                + " firewall.</p></body></html>";
+                + " firewall (private network).</p>"
+                + "<p>5. Or press <b>Set</b> and type the address the PC"
+                + " shows, for example:<br><b>http://192.168.1.213:8756/</b></p>"
+                + "</body></html>";
         web.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
     }
 
