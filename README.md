@@ -3,8 +3,9 @@
 [**Download the tablet app (APK)**](https://github.com/WRLS6H05T/Halsey-cortana/releases/download/build-3/Cortana-2.0.apk)
 
 Cortana is a second local voice. She talks with Halsey's brain on the PC and
-she can control an Android tablet on the same Wi-Fi. All the work runs on the
-PC: the model, the speech and the tablet orders. No cloud and no key.
+she can control an Android tablet on the same Wi-Fi. The model, the speech
+and the tablet orders run on the PC. No cloud AI and no key. Biology, anatomy
+and biomechanics questions also read trusted pages from the open web.
 
 ## What is here
 
@@ -57,6 +58,16 @@ Type these in the window. Anything else goes to the model.
 | `screenshot` | Save `tablet.png` beside the app. |
 | `connect 192.168.1.50` | Join the tablet by Wi-Fi. |
 | `status` | Show the tablet state. |
+
+## Web for biology, anatomy and biomechanics
+
+Questions about biology, anatomy or biomechanics use the open web.
+Cortana looks for trusted pages (MedlinePlus, NCBI, Mayo Clinic, Cleveland
+Clinic, Wikipedia, OpenStax and others), reads the top pages, and asks
+Halsey's model to answer from those notes. The answer names the source, for
+example "Source: Cleveland Clinic." The model still runs on the PC. No cloud
+AI service is used. If the web is down, the answer comes from the local
+model alone.
 
 ## Tablet setup
 

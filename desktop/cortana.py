@@ -35,6 +35,8 @@ SYSTEM = """You are Cortana, a calm voice in this room. Halsey is your sister.
 - Your replies are spoken aloud. One sentence; two only if asked.
 - You can touch the tablet screen, type on it, press keys, open apps and
   take a picture of it. The owner gives those orders to you.
+- For biology, anatomy and biomechanics, use the web notes when they are
+  given. Name the source in a few words.
 - If unsure, say so. Never ask a question. Never talk about being an AI.
 """
 
@@ -69,14 +71,18 @@ def log(text):
 # -- the brain ----------------------------------------------------------
 def answer(text, history=()):
     """One spoken answer from the model on this PC."""
+    web_context, web_source = brain.web_context(text)
     messages = [{"role": "system", "content": SYSTEM}]
+    if web_context:
+        messages.append({"role": "system", "content": web_context})
     messages += [m for m in list(history)[-6:]
                  if m.get("role") in ("user", "assistant")]
     messages.append({"role": "user", "content": text})
     model, cap, keep = brain.pick_model(text)
     parts = list(brain.chat(messages, model=model, num_predict=cap,
                             keep_alive=keep))
-    return brain.speakable("".join(parts)) or "I have no answer."
+    reply = brain.speakable("".join(parts)) or "I have no answer."
+    return brain.cite_source(reply, web_source)
 
 
 # -- the tablet ---------------------------------------------------------

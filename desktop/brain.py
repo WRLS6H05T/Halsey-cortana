@@ -1,15 +1,19 @@
-"""The brain: Halsey's model server on this PC.
+"""The brain: Halsey's model server on this PC, and web notes for science.
 
 Ollama runs on the same computer. No cloud and no key. This file is the
 small link to it, so Cortana needs nothing from Halsey's own code.
+For biology, anatomy and biomechanics questions, it reads trusted web
+pages and gives short notes to the local model.
 """
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 
 CHAT_MODEL = "qwen2.5:3b-instruct"   # small and fast for talk
@@ -154,3 +158,297 @@ def speakable(text):
         return body
     cut = max(body.rfind("."), body.rfind("!"), body.rfind("?"))
     return body[:cut + 1] if cut >= 15 else body
+
+
+# -- web notes for biology, anatomy and biomechanics --------------------
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Halsey"
+SEARCH_URL = "https://lite.duckduckgo.com/lite/?q="
+
+SCIENCE_RE = re.compile(
+    r"""
+    \b(?:
+      # biology
+      biolog\w*|biochem\w*|cell(?:s|ular)?|dna|rna|genes?|genetic\w*|
+      genome|proteins?|enzymes?|metaboli\w*|mitochondri\w*|organelle\w*|
+      bacteri\w*|virus(?:es)?|viral|organism\w*|evolution\w*|ecolog\w*|
+      photosynthesis|respiration|mitosis|meiosis|chromosome\w*|hormones?|
+      immune|immunity|physiolog\w*|microbiolog\w*|zoolog\w*|botany|taxonom\w*
+      |
+      # anatomy
+      anatom\w*|muscles?|muscular|bones?|skeletal|skeleton|joints?|
+      tendons?|ligaments?|cartilage|nerves?|neurons?|synapse|organs?|
+      tissues?|heart|lungs?|liver|kidneys?|brain|spine|spinal|vertebrae?|
+      skull|ribs?|pelvis|shoulder|knees?|hips?|ankles?|elbows?|wrists?|
+      neck|rotator\ cuff|acl|mcl|meniscus|patella|femur|tibia|fibula|
+      humerus|scapula|clavicle|biceps|triceps|quadriceps|hamstrings?|
+      glutes?|gluteus|deltoid|pectoral\w*|latissimus|calf|achilles|
+      diaphragm|abdominal\w*|arter(?:y|ies)|veins?|capillar\w*|retina|
+      cornea|skin|blood|circulatory|nervous|respiratory|skeletal\ system|
+      immune\ system|lymph\w*
+      |
+      # biomechanics
+      biomechanic\w*|kinesiolog\w*|kinematic\w*|kinetic\w*|gait|
+      postur\w*|locomot\w*|torque|lever(?:age)?|moment\ arm|
+      cent(?:er|re)\ of\ mass|ground\ reaction|force\ plate|electromyograph\w*|
+      emg|range\ of\ motion|flexion|abduction|adduction|pronation|supination|
+      dorsiflexion|plantarflexion|stride|impulse|momentum|viscoelastic|
+      shear\ (?:force|stress|strain)|tendon\ stiffness|stretch[- ]shortening|
+      joint\ angle|muscle\ force|squat\w*|jump\w*|landing|sprint\w*|throwing|
+      treadmill|ergonomic\w*|anthropometr\w*|musculoskeletal
+    )\b
+    """,
+    re.I | re.X)
+
+TRUSTED_SOURCES = (
+    ("medlineplus.gov", "MedlinePlus"),
+    ("ncbi.nlm.nih.gov", "NCBI"),
+    ("clevelandclinic.org", "Cleveland Clinic"),
+    ("mayoclinic.org", "Mayo Clinic"),
+    ("hopkinsmedicine.org", "Johns Hopkins Medicine"),
+    ("wikipedia.org", "Wikipedia"),
+    ("britannica.com", "Britannica"),
+    ("openstax.org", "OpenStax"),
+    ("teachmeanatomy.info", "TeachMeAnatomy"),
+    ("physio-pedia.com", "Physiopedia"),
+    ("asbweb.org", "American Society of Biomechanics"),
+    ("isbweb.org", "International Society of Biomechanics"),
+)
+
+PAGES = 2          # web pages read for one answer
+PAGE_CHARS = 1500  # text kept from each page
+
+
+class WebError(RuntimeError):
+    """A web lookup problem that Cortana can skip."""
+
+
+def science_question(text):
+    """True for a biology, anatomy or biomechanics question."""
+    phrase = " ".join(str(text or "").split())
+    return bool(phrase and SCIENCE_RE.search(phrase))
+
+
+def _html_text(body):
+    """Readable words from an HTML page."""
+    body = re.sub(r"<(script|style|noscript|svg)\b[^>]*>.*?</\1\s*>",
+                  " ", body, flags=re.S | re.I)
+    body = re.sub(r"<!--.*?-->", " ", body, flags=re.S)
+    body = re.sub(r"<[^>]+>", " ", body)
+    return " ".join(html.unescape(body).split())
+
+
+def _real_link(href):
+    """The real address behind a search result link."""
+    href = html.unescape(href)
+    if href.startswith("//"):
+        href = "https:" + href
+    parts = urllib.parse.urlparse(href)
+    if "duckduckgo.com" in parts.netloc:
+        target = urllib.parse.parse_qs(parts.query).get("uddg")
+        if target:
+            href = target[0]
+    if not re.match(r"^https?://", href, re.I):
+        return ""
+    return href
+
+
+def _web_search(query):
+    """Pages for the words: (title, address, snippet). Read only."""
+    words = " ".join(str(query or "").split())
+    if not words:
+        raise WebError("There is nothing to look up.")
+    req = urllib.request.Request(
+        SEARCH_URL + urllib.parse.quote_plus(words),
+        headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            body = resp.read().decode("utf-8", "replace")
+    except (urllib.error.URLError, OSError) as exc:
+        raise WebError("I cannot reach the search page.") from exc
+    hits = list(re.finditer(
+        r"<a\b[^>]*class=['\"]result-link['\"][^>]*>(.*?)</a>",
+        body, re.S | re.I))
+    snippets = re.findall(
+        r"<td class=['\"]result-snippet['\"][^>]*>(.*?)</td>",
+        body, re.S | re.I)
+    found = []
+    for index, hit in enumerate(hits[:8]):
+        href = re.search(r"href=['\"]([^'\"]+)['\"]", hit.group(0), re.I)
+        if not href:
+            continue
+        link = _real_link(href.group(1))
+        if not link:
+            continue
+        title = _html_text(hit.group(1)) or link
+        snippet = _html_text(snippets[index]) if index < len(snippets) else ""
+        found.append((title, link, snippet))
+    if not found:
+        raise WebError("I found no pages for that.")
+    return found
+
+
+def _page_text(url):
+    """Title and first words of a web page. Read only."""
+    url = str(url or "").strip()
+    if not re.match(r"^https?://", url, re.I):
+        raise WebError("That is not a web address.")
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            kind = (resp.headers.get("Content-Type") or "").lower()
+            if "html" not in kind and "text" not in kind:
+                raise WebError("That page is not text.")
+            raw = resp.read(700000)
+    except WebError:
+        raise
+    except (urllib.error.URLError, OSError) as exc:
+        raise WebError("I cannot open that page.") from exc
+    body = raw.decode("utf-8", "replace")
+    title = ""
+    found = re.search(r"<title[^>]*>(.*?)</title>", body, re.S | re.I)
+    if found:
+        title = _html_text(found.group(1))[:140]
+    text = _html_text(body)
+    if not text:
+        raise WebError("That page has no words I can read.")
+    return title, text[:PAGE_CHARS]
+
+
+def _source_for(url):
+    """Trust rank and short name for the host of a web address."""
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    for rank, (domain, name) in enumerate(TRUSTED_SOURCES):
+        if host == domain or host.endswith("." + domain):
+            return rank, name
+    if host.startswith("www."):
+        host = host[4:]
+    return len(TRUSTED_SOURCES), host or "web"
+
+
+def _wiki_reference(query):
+    """Wikipedia pages for a query. Used when the search page fails."""
+    api = ("https://en.wikipedia.org/w/api.php?action=query&list=search"
+           "&format=json&srlimit=%d&srsearch=%s"
+           % (max(3, PAGES * 2), urllib.parse.quote_plus(query)))
+    try:
+        req = urllib.request.Request(api, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+    except (urllib.error.URLError, OSError, ValueError):
+        return []
+    notes = []
+    for item in (data.get("query") or {}).get("search") or []:
+        title = str(item.get("title") or "").strip()
+        if not title:
+            continue
+        summary = ("https://en.wikipedia.org/api/rest_v1/page/summary/"
+                   + urllib.parse.quote(title.replace(" ", "_"), safe=""))
+        try:
+            req = urllib.request.Request(
+                summary, headers={"User-Agent": USER_AGENT})
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                page = json.loads(resp.read().decode("utf-8", "replace"))
+        except (urllib.error.URLError, OSError, ValueError):
+            continue
+        extract = " ".join(str(page.get("extract") or "").split())
+        if not extract:
+            continue
+        url = (((page.get("content_urls") or {}).get("desktop") or {})
+               .get("page") or summary)
+        notes.append({"title": page.get("title") or title, "url": url,
+                      "source": "Wikipedia", "snippet": extract[:300],
+                      "text": extract[:PAGE_CHARS]})
+        if len(notes) >= PAGES:
+            break
+    return notes
+
+
+def _blocked_page(title, text):
+    """True for a bot check or error page, not the real page."""
+    low = (str(title or "") + " " + str(text or "")[:400]).lower()
+    return any(mark in low for mark in (
+        "checking your browser", "just a moment", "captcha",
+        "verify you are human", "access denied", "403 forbidden",
+        "enable javascript"))
+
+
+def web_reference(query):
+    """Trusted web pages for a biology, anatomy or biomechanics question."""
+    words = " ".join(str(query or "").split())
+    if not words:
+        raise WebError("There is nothing to look up.")
+    try:
+        hits = _web_search(words)
+    except WebError:
+        hits = []
+    ranked = []
+    for index, (title, link, snippet) in enumerate(hits):
+        rank, source = _source_for(link)
+        ranked.append((rank, index, title, link, snippet, source))
+    ranked.sort(key=lambda item: (item[0], item[1]))
+    notes = []
+    for _rank, _index, title, link, snippet, source in ranked:
+        if len(notes) >= PAGES:
+            break
+        if _blocked_page(title, ""):
+            continue
+        kept_title, text = title, ""
+        try:
+            page_title, text = _page_text(link)
+            if _blocked_page(page_title, text):
+                text = ""
+            elif page_title:
+                kept_title = page_title
+        except WebError:
+            text = ""
+        if not text and not snippet:
+            continue
+        notes.append({"title": kept_title, "url": link, "source": source,
+                      "snippet": snippet, "text": text})
+    if not notes:
+        notes = _wiki_reference(words)
+    if not notes:
+        raise WebError("I cannot reach the web right now.")
+    return notes
+
+
+def reference_context(notes):
+    """Short numbered web notes for the model, with the source of each."""
+    blocks = []
+    for number, note in enumerate(notes, 1):
+        body = " ".join(str(note.get("text") or note.get("snippet") or "").split())
+        blocks.append("[%d] %s (%s)\n%s" % (
+            number, note.get("title") or "Web page",
+            note.get("source") or "web", body))
+    return "\n\n".join(blocks)
+
+
+def cite_source(text, source):
+    """Add the source name when the answer does not name it."""
+    body = str(text or "").strip()
+    source = str(source or "").strip()
+    if not body or not source:
+        return body
+    if re.search(r"\bsource\s*:", body, re.I) or source.lower() in body.lower():
+        return body
+    return body + " Source: " + source + "."
+
+
+def web_context(text):
+    """Trusted web notes for a science question: (context, source name)."""
+    if not science_question(text):
+        return "", ""
+    try:
+        notes = web_reference(text)
+    except WebError:
+        return "", ""
+    if not notes:
+        return "", ""
+    source = notes[0].get("source") or "web"
+    context = (
+        "Web notes from the open web. Use them to answer the owner. "
+        "If they do not answer, say so. Keep one or two short sentences for "
+        "speaking. Name the source briefly, for example: Source: "
+        + source + ". Do not read a link aloud.\n\n"
+        + reference_context(notes))
+    return context, source
