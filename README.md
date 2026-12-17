@@ -1,6 +1,6 @@
 # Halsey Cortana
 
-[**Download the tablet app (APK)**](apk/Cortana-2.1.apk)
+[**Download the tablet app (APK)**](https://github.com/WRLS6H05T/Halsey-cortana/releases/download/build-4/Cortana-2.1.apk)
 
 Cortana is a second local voice. She talks with Halsey's brain on the PC and
 she can control an Android tablet on the same Wi-Fi. The model, the speech
@@ -93,15 +93,15 @@ The page reads the numbers from `/telemetry` on the PC server.
 
 ## The Android app
 
-The current app is `apk/Cortana-2.1.apk`. You can copy the file to the
-tablet, or use a cable:
+Tap [Cortana-2.1.apk](https://github.com/WRLS6H05T/Halsey-cortana/releases/download/build-4/Cortana-2.1.apk)
+to download the app from the
+[build-4 release page](https://github.com/WRLS6H05T/Halsey-cortana/releases/tag/build-4).
+It is also in the `apk/` folder. You can copy the file to the tablet, or use
+a cable:
 
 ```
 adb install apk/Cortana-2.1.apk
 ```
-
-The [release page](https://github.com/WRLS6H05T/Halsey-cortana/releases/tag/build-3)
-still holds the older 2.0 build.
 
 The app shows a floating round "C" icon over other apps. Tap it to open
 Cortana. Drag it to move it. The top bar has an `Icon on` / `Icon off`
