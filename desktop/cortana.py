@@ -27,6 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import brain
+import pc_actions
 import speak
 import tablet
 
@@ -36,8 +37,9 @@ NAME = "Cortana"
 
 SYSTEM = """You are Cortana, a calm voice in this room. Halsey is your sister.
 - Your replies are spoken aloud. One sentence; two only if asked.
-- You can touch the tablet screen, type on it, press keys, open apps and
-  take a picture of it. The owner gives those orders to you.
+- You can open apps on this PC, touch the tablet screen, type on it, press
+  keys, open apps on the tablet and take a picture of it. The owner gives
+  those orders to you.
 - For biology, anatomy and biomechanics, use the web notes when they are
   given. Name the source in a few words.
 - If unsure, say so. Never ask a question. Never talk about being an AI.
@@ -60,6 +62,11 @@ APPS = {
 KEYS = {"home": "KEYCODE_HOME", "back": "KEYCODE_BACK",
         "wake": "KEYCODE_WAKEUP", "lock": "KEYCODE_SLEEP",
         "enter": "KEYCODE_ENTER"}
+
+PACKAGE_RE = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+$")
+OPEN_RE = re.compile(r"(?i)^(?:open|open up|launch)\s+(.+)$")
+PC_SUFFIX = re.compile(r"(?i)\s+on\s+(?:my\s+|this\s+)?"
+                       r"(?:pc|computer|desktop|laptop)\s*$")
 
 
 def log(text):
@@ -178,15 +185,66 @@ def telemetry():
 
 
 # -- the tablet ---------------------------------------------------------
+def _open_order(text):
+    """Read an open order: (app name, must it open on this PC) or None."""
+    raw = str(text).strip().rstrip(" .!?")
+    raw = re.sub(r"(?i)^cortana[,\s]+", "", raw)
+    raw = re.sub(r"(?i)^please\s+", "", raw)
+    found = OPEN_RE.match(raw)
+    if not found:
+        return None
+    want = found.group(1).strip(" .!?")
+    force_pc = False
+    on_pc = PC_SUFFIX.search(want)
+    if on_pc:
+        want = want[:on_pc.start()].strip(" .!?")
+        force_pc = True
+    if not want:
+        return None
+    return want, force_pc
+
+
+def desktop_order(text):
+    """Open an app on this PC. Returns words to say, or None if not an app."""
+    order = _open_order(text)
+    if not order:
+        return None
+    want, force_pc = order
+    low = " ".join(want.lower().split())
+    if not force_pc:
+        if low in APPS or PACKAGE_RE.match(low):
+            return None
+        if not pc_actions.has_app(want):
+            return None
+    try:
+        label = pc_actions.open_app(want)
+    except pc_actions.ActionError as exc:
+        return str(exc)
+    return "Opened %s on this PC." % label
+
+
 def tablet_order(text):
-    """Run a tablet order. Returns words to say, or None if it is no order."""
+    """Run a tablet or PC order. Returns words to say, or None if it is no order."""
     text = str(text).strip().rstrip(" .!?")
     text = re.sub(r"(?i)^cortana[,\s]+", "", text)
     text = re.sub(r"(?i)^please\s+", "", text)
     low = text.lower()
 
-    found = re.match(r"(?i)^(?:tap|press|touch)\s+(\d+)\s*[, ]\s*(\d+)$",
-                     text)
+    order = _open_order(text)
+    if order:
+        want, force_pc = order
+        low_want = " ".join(want.lower().split())
+        if force_pc:
+            label = pc_actions.open_app(want)
+            return "Opened %s on this PC." % label
+        if low_want in APPS or PACKAGE_RE.match(low_want):
+            tablet.open_app(APPS.get(low_want, want))
+            return "Opened %s." % want
+        label = pc_actions.open_app(want)
+        return "Opened %s on this PC." % label
+
+    found = re.match(
+        r"(?i)^(?:tap|press|touch)\s+(\d+)\s*[, ]\s*(\d+)$", text)
     if found:
         x, y = int(found.group(1)), int(found.group(2))
         tablet.tap(x, y)
@@ -203,12 +261,6 @@ def tablet_order(text):
     if found:
         tablet.type_text(found.group(1))
         return "Typed it on the tablet."
-
-    found = re.match(r"(?i)^open\s+(\S+)$", text)
-    if found:
-        want = found.group(1)
-        tablet.open_app(APPS.get(want.lower(), want))
-        return "Opened %s." % want
 
     if low in KEYS:
         tablet.key(KEYS[low])
@@ -230,10 +282,10 @@ def tablet_order(text):
 
 
 def tablet_say(text):
-    """The words for a tablet order, or None. A tablet fault is a line."""
+    """The words for a tablet or PC order, or None. A fault is a line."""
     try:
         return tablet_order(text)
-    except tablet.TabletError as exc:
+    except (tablet.TabletError, pc_actions.ActionError) as exc:
         return str(exc)
 
 
@@ -458,10 +510,12 @@ class Page(BaseHTTPRequestHandler):
         if not text:
             self._send(page())
             return
-        try:
-            reply = answer(text)
-        except brain.BrainError as exc:
-            reply = str(exc)
+        reply = desktop_order(text)
+        if reply is None:
+            try:
+                reply = answer(text)
+            except brain.BrainError as exc:
+                reply = str(exc)
         body = ('<p class="q">%s</p><p class="a">%s</p>'
                 % (html.escape(text), html.escape(reply)))
         self._send(page(body))

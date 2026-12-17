@@ -101,7 +101,35 @@ APPS = {
     "signal intelgo": str(SIGNAL_TARGET),
     "sigint": str(SIGNAL_TARGET),
     "command center": str(SIGNAL_TARGET),
+    "file explorer": "explorer.exe",
+    "command prompt": "cmd.exe",
 }
+
+# Other names the owner may say for an app in the Start menu.
+APP_ALIASES = {
+    "vs code": ("visual studio code",),
+    "vscode": ("visual studio code",),
+    "epic": ("epic games launcher",),
+    "epic games": ("epic games launcher",),
+    "obs": ("obs studio",),
+    "roblox": ("roblox player",),
+    "minecraft": ("minecraft launcher",),
+    "teams": ("microsoft teams",),
+    "word": ("word", "microsoft word"),
+    "excel": ("excel", "microsoft excel"),
+    "powerpoint": ("powerpoint", "microsoft powerpoint"),
+    "outlook": ("outlook", "microsoft outlook"),
+    "onenote": ("onenote", "microsoft onenote"),
+    "firefox": ("firefox", "mozilla firefox"),
+    "brave": ("brave browser", "brave"),
+    "telegram": ("telegram desktop", "telegram"),
+    "zoom": ("zoom workplace", "zoom"),
+    "vlc": ("vlc media player",),
+    "7 zip": ("7 zip file manager", "7 zip"),
+}
+
+APP_CACHE = {"at": 0.0, "items": [], "failed": False}
+APP_CACHE_SECONDS = 300
 
 
 def open_windows():
@@ -1002,15 +1030,124 @@ def site_cert(url, timeout=12):
 
 
 # -- control ------------------------------------------------------------
+def _app_words(name):
+    """Spoken app name with only the extra words removed."""
+    words = " ".join(str(name or "").strip().lower().split())
+    words = words.strip(" .!?\"'")
+    words = re.sub(r"^(?:the|my)\s+", "", words)
+    words = re.sub(r"\s+(?:app|application|program|shortcut)$", "", words)
+    return words.strip()
+
+
+def _app_key(name):
+    """Plain key for matching a spoken app name."""
+    return re.sub(r"[^a-z0-9+#]+", " ", _app_words(name)).strip()
+
+
+def _installed_apps():
+    """Apps listed in the Windows Start menu, with a short cache."""
+    if os.name != "nt":
+        return []
+    now = time.time()
+    age = now - APP_CACHE["at"]
+    if APP_CACHE["at"] and age < (30 if APP_CACHE["failed"]
+                                   else APP_CACHE_SECONDS):
+        return APP_CACHE["items"]
+    items = []
+    try:
+        out = _ps("Get-StartApps | ForEach-Object { $_.Name + [char]9 "
+                  "+ $_.AppID }\n", timeout=25)
+    except ActionError:
+        out = ""
+    for line in out.splitlines():
+        if "\t" not in line:
+            continue
+        name, appid = line.split("\t", 1)
+        name = " ".join(name.split())
+        appid = appid.strip()
+        key = _app_key(name)
+        if name and appid and key:
+            items.append({"name": name, "key": key, "appid": appid})
+    if not items:
+        # Fallback for a PC where Get-StartApps is not there.
+        roots = []
+        for env_name, parts in (
+            ("APPDATA", ("Microsoft", "Windows", "Start Menu", "Programs")),
+            ("ProgramData", ("Microsoft", "Windows", "Start Menu", "Programs")),
+        ):
+            root = os.environ.get(env_name)
+            if root:
+                roots.append(Path(root).joinpath(*parts))
+        seen = set()
+        for root in roots:
+            if not root.is_dir():
+                continue
+            try:
+                for path in root.rglob("*"):
+                    if path.suffix.lower() not in (".lnk", ".url", ".appref-ms"):
+                        continue
+                    name = path.stem.strip()
+                    if re.search(r"\b(?:uninstall|remove|help|readme|website|"
+                                 r"manual|release notes)\b", name, re.I):
+                        continue
+                    key = _app_key(name)
+                    if not key or key in seen:
+                        continue
+                    seen.add(key)
+                    items.append({"name": name, "key": key, "path": str(path)})
+            except OSError:
+                continue
+    APP_CACHE.update({"at": now, "items": items, "failed": not items})
+    return items
+
+
+def _find_installed(key):
+    """The Start menu entry for a spoken app name, or None."""
+    by_key = {}
+    for item in _installed_apps():
+        by_key.setdefault(item["key"], item)
+    names = [key] + list(APP_ALIASES.get(key, ()))
+    for wanted in names:
+        found = by_key.get(_app_key(wanted))
+        if found:
+            return found
+    return None
+
+
+def has_app(name):
+    """True when the name points to a program we can start on this PC."""
+    simple = _app_words(name)
+    key = _app_key(name)
+    if not simple:
+        return False
+    if simple in APPS or key in APPS:
+        return True
+    return _find_installed(key) is not None
+
+
 def open_app(name):
-    """Start one program from the short safe list."""
-    key = str(name or "").strip().lower().rstrip(".")
-    target = APPS.get(key)
-    if not target:
-        raise ActionError(
-            "I do not open that. I can open: " + ", ".join(sorted(APPS)))
-    _ps(f"Start-Process {_quote(target)}\nWrite-Output 'ok'\n", timeout=20)
-    return key
+    """Start a built-in program or an app listed in the Start menu."""
+    simple = _app_words(name)
+    key = _app_key(name)
+    if not simple:
+        raise ActionError("Tell me which app to open.")
+    target = APPS.get(simple) or APPS.get(key)
+    if target:
+        _ps(f"Start-Process {_quote(target)}\nWrite-Output 'ok'\n", timeout=20)
+        return simple
+    found = _find_installed(key)
+    if found:
+        if found.get("appid"):
+            shell_target = "shell:AppsFolder\\" + found["appid"]
+            _ps("Start-Process -FilePath 'explorer.exe' -ArgumentList "
+                + _quote(shell_target) + "\nWrite-Output 'ok'\n", timeout=20)
+        else:
+            _ps("Start-Process -FilePath " + _quote(found["path"])
+                + "\nWrite-Output 'ok'\n", timeout=20)
+        return found["name"]
+    shown = " ".join(str(name or "").split()).strip(" .!?")[:60]
+    raise ActionError("I cannot find " + (shown or "that app")
+                      + " on this PC. Say its name as it shows in the Start menu.")
 
 
 FREEBUFF_SCRIPT = (

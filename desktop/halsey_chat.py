@@ -2009,24 +2009,25 @@ class OrbApp:
             query = found.group(1).strip().rstrip(".!?")
             if query:
                 return ("search", query)
-        # One bare word: a program if it is on the list, else a .com site.
+        # One bare word: a PC app if we have it, else a .com site.
         found = re.match(
-            SAY_PREFIX + r"(?:open|open up|go to|pull up|bring up|show me|"
-            r"show)\s+(?:the\s+)?(?:website\s+|site\s+|page\s+)?"
+            SAY_PREFIX + r"(?:open|open up|launch|go to|pull up|bring up|"
+            r"show me|show)\s+(?:the\s+)?(?:website\s+|site\s+|page\s+)?"
             r"([A-Za-z0-9-]+)[.!?]?$", text, re.I)
         if found:
             name = found.group(1).lower()
-            if name in pc_actions.APPS:
+            if pc_actions.has_app(name):
                 return ("open", name)
             return ("site", name + ".com")
         found = re.match(
-            SAY_PREFIX + r"(?:open|open up|go to|pull up|bring up|show me|"
-            r"show)\s+(?:the\s+)?(?:website\s+|site\s+|page\s+)?"
+            SAY_PREFIX + r"(?:open|open up|launch|go to|pull up|bring up|"
+            r"show me|show)\s+(?:the\s+)?(?:website\s+|site\s+|page\s+)?"
             r"((?:https?://)?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?:/\S*)?)"
             r"[.!?]?$", text, re.I)
         if found:
             return ("site", found.group(1).lower())
-        found = re.match(SAY_PREFIX + r"open\s+(.+)$", text, re.I)
+        found = re.match(SAY_PREFIX + r"(?:open|open up|launch)\s+(.+)$",
+                         text, re.I)
         if found:
             return ("open", found.group(1).strip().lower().rstrip(".!?"))
         return None
@@ -2092,8 +2093,8 @@ class OrbApp:
                 pc_actions.scroll(value)
                 message = ("Scrolled down." if value > 0 else "Scrolled up.")
             elif kind == "open":
-                pc_actions.open_app(value)
-                message = f"Opened {value}."
+                label = pc_actions.open_app(value)
+                message = f"Opened {label}."
             elif kind == "site":
                 pc_actions.open_site(value)
                 message = f"Opened {value} in the browser."

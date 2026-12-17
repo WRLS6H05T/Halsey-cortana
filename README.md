@@ -55,14 +55,15 @@ python desktop/halsey_chat.py --check       the server, the model and laptop con
 Halsey uses `HALSEY_URL` (default `http://127.0.0.1:11434`),
 `HALSEY_CHAT_MODEL`, `HALSEY_DEEP_MODEL`, `HALSEY_CODE_MODEL`,
 `HALSEY_EMBED_MODEL` and `HALSEY_VISION_MODEL` when you want to change the
-models.
+models. Both desktop apps open installed Windows apps by name from the
+Start menu, for example `open Discord` or `open Spotify`.
 
 Both desktop apps start the tablet page by themselves on port 8756. You do
 not need to start a second program. The page listens on all network cards,
 so the tablet app can find this PC, for example at
 `http://192.168.1.213:8756/`. `--serve` runs only the page with no window.
 
-## Tablet orders
+## Tablet and PC orders
 
 Type these in the window. Anything else goes to the model.
 
@@ -71,7 +72,9 @@ Type these in the window. Anything else goes to the model.
 | `tap 300 700` | Touch one spot. |
 | `swipe 10 20 30 40` | Drag from one spot to another. |
 | `type Hello World` | Type words on the tablet. |
-| `open youtube` | Start an app. `open com.spotify.music` also works. |
+| `open discord` | Start an app on this PC from the Start menu. |
+| `open youtube` | Start an app on the tablet. `open com.spotify.music` also works. |
+| `open chrome on pc` | Pick the PC app when the name is on both. |
 | `home`, `back`, `wake`, `lock`, `enter` | Press a key. |
 | `screenshot` | Save `tablet.png` beside the app. |
 | `connect 192.168.1.50` | Join the tablet by Wi-Fi. |
