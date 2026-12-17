@@ -2,6 +2,8 @@
 
 [**Download the tablet app (APK)**](https://github.com/WRLS6H05T/Halsey-cortana/releases/download/build-4/Cortana-2.1.apk)
 
+[**Download the PC desktop app (ZIP)**](https://github.com/WRLS6H05T/Halsey-cortana/releases/download/build-4/Halsey-Cortana-Desktop-2.1.zip)
+
 Cortana is a second local voice. She talks with Halsey's brain on the PC and
 she can control an Android tablet on the same Wi-Fi. The model, the speech
 and the tablet orders run on the PC. No cloud AI and no key. Biology, anatomy
@@ -11,7 +13,7 @@ and biomechanics questions also read trusted pages from the open web.
 
 | Folder | What it is |
 | --- | --- |
-| `desktop/` | The Cortana window on the PC, the model link, the voice and the tablet control. |
+| `desktop/` | The PC apps: Halsey's circle (`halsey_chat.py`) and Cortana's window (`cortana.py`), with the model link, the voice and the tablet control. |
 | `android/` | A small Android app for the tablet. It shows the page that the PC serves. |
 | `apk/` | The built app, ready to install on the tablet. |
 
@@ -34,11 +36,26 @@ No Python packages are needed. The voice uses the Windows speech engine.
 
 ## Run the desktop app
 
+Cortana on the PC:
+
 ```
 python desktop/cortana.py            the window
 python desktop/cortana.py --check    brain, adb and the tablet
 python desktop/cortana.py --serve    the page for the tablet
 ```
+
+Halsey on the PC:
+
+```
+python desktop/halsey_chat.py               the floating circle
+python desktop/halsey_chat.py "question"    one spoken answer in the terminal
+python desktop/halsey_chat.py --check       the server, the model and laptop control
+```
+
+Halsey uses `HALSEY_URL` (default `http://127.0.0.1:11434`),
+`HALSEY_CHAT_MODEL`, `HALSEY_DEEP_MODEL`, `HALSEY_CODE_MODEL`,
+`HALSEY_EMBED_MODEL` and `HALSEY_VISION_MODEL` when you want to change the
+models.
 
 `--serve` listens on all network cards and prints the address to open, for
 example `http://192.168.1.213:8756/`. Keep it running while you use the
@@ -96,7 +113,9 @@ The page reads the numbers from `/telemetry` on the PC server.
 Tap [Cortana-2.1.apk](https://github.com/WRLS6H05T/Halsey-cortana/releases/download/build-4/Cortana-2.1.apk)
 to download the app from the
 [build-4 release page](https://github.com/WRLS6H05T/Halsey-cortana/releases/tag/build-4).
-It is also in the `apk/` folder. You can copy the file to the tablet, or use
+The same release also holds the PC desktop app as
+[Halsey-Cortana-Desktop-2.1.zip](https://github.com/WRLS6H05T/Halsey-cortana/releases/download/build-4/Halsey-Cortana-Desktop-2.1.zip).
+The APK is also in the `apk/` folder. You can copy the file to the tablet, or use
 a cable:
 
 ```
