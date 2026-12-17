@@ -11,6 +11,7 @@ Run: python cortana.py            the window on this PC
 from __future__ import annotations
 
 import html
+import json
 import os
 import queue
 import re
@@ -19,7 +20,9 @@ import sys
 import threading
 import time
 import tkinter as tk
+import urllib.error
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -69,9 +72,32 @@ def log(text):
 
 
 # -- the brain ----------------------------------------------------------
+STARTED = time.time()
+STATS = {"turns": 0, "errors": 0, "last_ms": 0, "last_web_ms": 0,
+         "last_chars": 0, "last_model": "", "last_at": "", "times": []}
+STATS_LOCK = threading.Lock()
+
+
+def _note_chat(start, web_ms, model, chars=0, error=False):
+    """Keep chat numbers for the telemetry card."""
+    ms = int((time.monotonic() - start) * 1000)
+    with STATS_LOCK:
+        STATS["turns"] += 1
+        STATS["last_ms"] = ms
+        STATS["last_web_ms"] = int(web_ms)
+        STATS["last_chars"] = int(chars)
+        STATS["last_model"] = str(model or "")
+        STATS["last_at"] = time.strftime("%H:%M:%S")
+        if error:
+            STATS["errors"] += 1
+        STATS["times"] = (STATS["times"] + [ms])[-20:]
+
+
 def answer(text, history=()):
     """One spoken answer from the model on this PC."""
+    start = time.monotonic()
     web_context, web_source = brain.web_context(text)
+    web_ms = int((time.monotonic() - start) * 1000)
     messages = [{"role": "system", "content": SYSTEM}]
     if web_context:
         messages.append({"role": "system", "content": web_context})
@@ -79,10 +105,76 @@ def answer(text, history=()):
                  if m.get("role") in ("user", "assistant")]
     messages.append({"role": "user", "content": text})
     model, cap, keep = brain.pick_model(text)
-    parts = list(brain.chat(messages, model=model, num_predict=cap,
-                            keep_alive=keep))
+    try:
+        parts = list(brain.chat(messages, model=model, num_predict=cap,
+                                keep_alive=keep))
+    except brain.BrainError:
+        _note_chat(start, web_ms, model, error=True)
+        raise
     reply = brain.speakable("".join(parts)) or "I have no answer."
-    return brain.cite_source(reply, web_source)
+    reply = brain.cite_source(reply, web_source)
+    _note_chat(start, web_ms, model, chars=len(reply))
+    return reply
+
+
+def _ollama_get(path, timeout=2):
+    req = urllib.request.Request(brain.base_url() + path,
+                                 headers={"Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", "replace"))
+
+
+def ollama_telemetry():
+    """State of Ollama and the numbers of the last reply."""
+    info = {"url": brain.base_url(), "online": False, "models": 0,
+            "running": [], "model": "", "prompt_tokens": 0, "tokens": 0,
+            "tokens_per_s": 0.0, "load_s": 0.0, "eval_s": 0.0,
+            "total_s": 0.0, "last_at": ""}
+    try:
+        tags = _ollama_get("/api/tags")
+        info["online"] = True
+        info["models"] = len(tags.get("models") or [])
+        ps = _ollama_get("/api/ps")
+        for item in ps.get("models") or []:
+            info["running"].append({
+                "name": item.get("name") or item.get("model") or "?",
+                "size_mb": int((item.get("size") or 0) // 1048576),
+                "vram_mb": int((item.get("size_vram") or 0) // 1048576),
+            })
+    except (urllib.error.URLError, OSError, ValueError):
+        pass
+    last = dict(brain.LAST_OLLAMA)
+    if last:
+        info["model"] = last.get("model") or ""
+        info["prompt_tokens"] = last.get("prompt_tokens") or 0
+        info["tokens"] = last.get("tokens") or 0
+        info["tokens_per_s"] = last.get("tokens_per_s") or 0.0
+        info["load_s"] = last.get("load_s") or 0.0
+        info["eval_s"] = last.get("eval_s") or 0.0
+        info["total_s"] = last.get("total_s") or 0.0
+        if last.get("at"):
+            info["last_at"] = time.strftime("%H:%M:%S",
+                                            time.localtime(last["at"]))
+    return info
+
+
+def chat_telemetry():
+    """Chat counts and reply times for the telemetry card."""
+    with STATS_LOCK:
+        times = list(STATS["times"])
+        data = {key: STATS[key] for key in
+                ("turns", "errors", "last_ms", "last_web_ms", "last_chars",
+                 "last_model", "last_at")}
+    data["avg_ms"] = int(sum(times) / len(times)) if times else 0
+    data["started"] = time.strftime("%H:%M:%S", time.localtime(STARTED))
+    data["uptime_s"] = int(time.time() - STARTED)
+    return data
+
+
+def telemetry():
+    return {"time": time.strftime("%H:%M:%S"),
+            "ollama": ollama_telemetry(), "chat": chat_telemetry()}
+
 
 
 # -- the tablet ---------------------------------------------------------
@@ -261,20 +353,86 @@ class Window:
 PAGE = """<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cortana</title><style>
-body { background:#0b1c26; color:#d8eef8; font:20px/1.5 Consolas, monospace;
-       margin:0; padding:24px; }
-h1 { color:#35d0ff; font-size:26px; margin:0 0 18px; }
-form { display:flex; gap:10px; margin-top:22px; }
+body { background:#0b1c26; color:#d8eef8; font:18px/1.5 Consolas, monospace;
+       margin:0; padding:20px; }
+h1 { color:#35d0ff; font-size:26px; margin:0 0 14px; }
+h2 { color:#6f8a99; font-size:13px; letter-spacing:.12em;
+     text-transform:uppercase; margin:0 0 8px; }
+.grid { display:flex; gap:12px; flex-wrap:wrap; margin-bottom:18px; }
+.card { flex:1 1 280px; background:#12222d; border:1px solid #1d3b4d;
+        border-radius:10px; padding:12px 14px; }
+.row { display:flex; justify-content:space-between; gap:12px;
+       border-bottom:1px solid #0b1c26; padding:4px 0; }
+.row:last-child { border-bottom:0; }
+.row span { color:#6f8a99; }
+.row b { color:#eaf6fc; font-weight:normal; text-align:right; }
+.on { color:#35d0ff !important; }
+.off { color:#ff8a7a !important; }
+form { display:flex; gap:10px; margin-top:20px; }
 input { flex:1; background:#12222d; color:#eaf6fc; border:0; padding:14px;
         font:20px Consolas, monospace; border-radius:8px; }
 button { background:#35d0ff; color:#04121a; border:0; padding:0 22px;
          font:20px Consolas, monospace; border-radius:8px; }
 .q { color:#35d0ff; margin:16px 0 4px; }
 .a { margin:0 0 14px; }
-</style></head><body><h1>Cortana</h1>%s
+</style></head><body><h1>Cortana</h1>
+<div class="grid">
+<div class="card"><h2>Ollama telemetry</h2>
+<div class="row"><span>Status</span><b id="o-status">...</b></div>
+<div class="row"><span>Server</span><b id="o-url">...</b></div>
+<div class="row"><span>Models on server</span><b id="o-models">...</b></div>
+<div class="row"><span>Loaded now</span><b id="o-running">...</b></div>
+<div class="row"><span>Last model</span><b id="o-model">...</b></div>
+<div class="row"><span>Tokens (prompt / reply)</span><b id="o-tokens">...</b></div>
+<div class="row"><span>Speed</span><b id="o-speed">...</b></div>
+<div class="row"><span>Last load / total</span><b id="o-times">...</b></div>
+</div>
+<div class="card"><h2>Chat telemetry</h2>
+<div class="row"><span>Turns</span><b id="c-turns">...</b></div>
+<div class="row"><span>Errors</span><b id="c-errors">...</b></div>
+<div class="row"><span>Last reply</span><b id="c-last">...</b></div>
+<div class="row"><span>Average reply</span><b id="c-avg">...</b></div>
+<div class="row"><span>Web lookup (last)</span><b id="c-web">...</b></div>
+<div class="row"><span>Last answer</span><b id="c-chars">...</b></div>
+<div class="row"><span>Up since</span><b id="c-up">...</b></div>
+</div>
+</div>
+%s
 <form method="post" action="/">
 <input name="ask" autocomplete="off" autofocus>
 <button>Ask</button></form>
+<script>
+function secs(ms) { return (ms / 1000).toFixed(1) + " s"; }
+function put(id, value) { document.getElementById(id).textContent = value; }
+async function refresh() {
+  try {
+    const d = await (await fetch("/telemetry", {cache: "no-store"})).json();
+    const o = d.ollama, c = d.chat, st = document.getElementById("o-status");
+    put("o-status", o.online ? "online" : "offline");
+    st.className = o.online ? "on" : "off";
+    put("o-url", o.url);
+    put("o-models", o.models);
+    put("o-running", o.running.length ? o.running.map(function (m) {
+      return m.name + " (" + m.vram_mb + " MB)";
+    }).join(", ") : "none");
+    put("o-model", o.model || "-");
+    put("o-tokens", o.prompt_tokens + " / " + o.tokens);
+    put("o-speed", o.tokens ? o.tokens_per_s.toFixed(1) + " tokens/s" : "-");
+    put("o-times", o.model ? o.load_s.toFixed(1) + " s / " + o.total_s.toFixed(1) + " s" : "-");
+    put("c-turns", c.turns);
+    put("c-errors", c.errors);
+    put("c-last", c.turns ? secs(c.last_ms) : "-");
+    put("c-avg", c.turns ? secs(c.avg_ms) : "-");
+    put("c-web", c.turns ? secs(c.last_web_ms) : "-");
+    put("c-chars", c.turns ? c.last_chars + " chars" : "-");
+    put("c-up", c.uptime_s + " s from " + c.started);
+  } catch (e) {
+    put("o-status", "no answer from the PC");
+  }
+}
+refresh();
+setInterval(refresh, 2000);
+</script>
 </body></html>"""
 
 
@@ -286,6 +444,10 @@ class Page(BaseHTTPRequestHandler):
     """One small page for the tablet browser."""
 
     def do_GET(self):
+        if self.path.split("?")[0].rstrip("/") == "/telemetry":
+            self._send(json.dumps(telemetry()).encode("utf-8"),
+                       "application/json; charset=utf-8")
+            return
         self._send(page())
 
     def do_POST(self):
@@ -304,9 +466,10 @@ class Page(BaseHTTPRequestHandler):
                 % (html.escape(text), html.escape(reply)))
         self._send(page(body))
 
-    def _send(self, body):
+    def _send(self, body, kind="text/html; charset=utf-8"):
         self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", kind)
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)

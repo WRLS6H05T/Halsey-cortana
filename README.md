@@ -1,6 +1,6 @@
 # Halsey Cortana
 
-[**Download the tablet app (APK)**](https://github.com/WRLS6H05T/Halsey-cortana/releases/download/build-3/Cortana-2.0.apk)
+[**Download the tablet app (APK)**](apk/Cortana-2.1.apk)
 
 Cortana is a second local voice. She talks with Halsey's brain on the PC and
 she can control an Android tablet on the same Wi-Fi. The model, the speech
@@ -62,12 +62,27 @@ Type these in the window. Anything else goes to the model.
 ## Web for biology, anatomy and biomechanics
 
 Questions about biology, anatomy or biomechanics use the open web.
-Cortana looks for trusted pages (MedlinePlus, NCBI, Mayo Clinic, Cleveland
-Clinic, Wikipedia, OpenStax and others), reads the top pages, and asks
+Cortana searches with Google first. If Google gives nothing, it uses
+DuckDuckGo Lite, then Wikipedia. The Google search uses the Chrome or Edge
+browser on the PC in a hidden window. Cortana looks for trusted pages
+(MedlinePlus, NCBI, Mayo Clinic, Cleveland Clinic, Wikipedia, OpenStax and
+others), reads the top pages, and asks
 Halsey's model to answer from those notes. The answer names the source, for
 example "Source: Cleveland Clinic." The model still runs on the PC. No cloud
 AI service is used. If the web is down, the answer comes from the local
 model alone.
+
+## Telemetry
+
+The Cortana page on the tablet shows two cards. They update every two
+seconds.
+
+- **Ollama telemetry**: server state, models on the PC, models loaded now,
+  last model, prompt and reply tokens, speed, load and total time.
+- **Chat telemetry**: turns, errors, last and average reply time, last web
+  lookup time, last answer size and uptime.
+
+The page reads the numbers from `/telemetry` on the PC server.
 
 ## Tablet setup
 
@@ -78,14 +93,20 @@ model alone.
 
 ## The Android app
 
-Tap [Cortana-2.0.apk](https://github.com/WRLS6H05T/Halsey-cortana/releases/download/build-3/Cortana-2.0.apk)
-to download the app. It is also in the
-[release page](https://github.com/WRLS6H05T/Halsey-cortana/releases/tag/build-3)
-and in the `apk/` folder. You can copy the file to the tablet, or use a cable:
+The current app is `apk/Cortana-2.1.apk`. You can copy the file to the
+tablet, or use a cable:
 
 ```
-adb install apk/Cortana-2.0.apk
+adb install apk/Cortana-2.1.apk
 ```
+
+The [release page](https://github.com/WRLS6H05T/Halsey-cortana/releases/tag/build-3)
+still holds the older 2.0 build.
+
+The app shows a floating round "C" icon over other apps. Tap it to open
+Cortana. Drag it to move it. The top bar has an `Icon on` / `Icon off`
+button. On the first start, the app asks for the "display over other apps"
+permission.
 
 It is a debug build, so Android may ask you to allow installs from this
 source. You do not type an address. The app looks at every address on the

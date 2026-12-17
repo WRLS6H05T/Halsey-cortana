@@ -1,9 +1,15 @@
 package com.halsey.cortana;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -18,6 +24,7 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -44,11 +51,15 @@ import java.util.concurrent.atomic.AtomicReference;
 public class MainActivity extends Activity {
 
     private static final String KEY = "address";
+    private static final String KEY_FLOAT = "float";
     private static final int PORT = 8756;
+    private static final int REQUEST_OVERLAY = 2;
+    private static final int REQUEST_NOTIFY = 3;
     private static final String MARK = "<title>Cortana</title>";
 
     private WebView web;
     private TextView where;
+    private Button floatButton;
     private SharedPreferences prefs;
     private boolean searching;
     private boolean autoSearched;
@@ -77,6 +88,8 @@ public class MainActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         bar.addView(button("Find", v -> find()));
         bar.addView(button("Set", v -> askAddress()));
+        floatButton = button("Icon on", v -> toggleFloat());
+        bar.addView(floatButton);
 
         web = new WebView(this);
         WebSettings settings = web.getSettings();
@@ -111,12 +124,82 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         setContentView(page);
 
+        updateFloatButton();
+        if (wantsFloat() && !canFloat()
+                && !prefs.getBoolean("asked_float", false)) {
+            prefs.edit().putBoolean("asked_float", true).apply();
+            askFloatPermission();
+        }
+
         String address = prefs.getString(KEY, "");
         if (address.isEmpty()) {
             find();
         } else {
             where.setText(address);
             web.loadUrl(address);
+        }
+    }
+
+    private boolean wantsFloat() {
+        return prefs.getBoolean(KEY_FLOAT, true);
+    }
+
+    private void updateFloatButton() {
+        boolean on = wantsFloat();
+        floatButton.setText(on ? "Icon on" : "Icon off");
+        floatButton.setTextColor(on ? 0xFF35D0FF : 0xFF6F8A99);
+    }
+
+    private void toggleFloat() {
+        boolean on = !wantsFloat();
+        prefs.edit().putBoolean(KEY_FLOAT, on).apply();
+        updateFloatButton();
+        if (!on) {
+            stopService(new Intent(this, BubbleService.class));
+        } else if (canFloat()) {
+            startBubble();
+        } else {
+            askFloatPermission();
+        }
+    }
+
+    private boolean canFloat() {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.M
+                || Settings.canDrawOverlays(this);
+    }
+
+    private void askFloatPermission() {
+        if (canFloat()) {
+            startBubble();
+            return;
+        }
+        try {
+            Intent intent = new Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName()));
+            startActivityForResult(intent, REQUEST_OVERLAY);
+        } catch (Exception exc) {
+            Toast.makeText(this,
+                    "Allow display over other apps for Cortana.",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void startBubble() {
+        if (!wantsFloat() || !canFloat()) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{
+                    Manifest.permission.POST_NOTIFICATIONS}, REQUEST_NOTIFY);
+        }
+        Intent service = new Intent(this, BubbleService.class);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(service);
+        } else {
+            startService(service);
         }
     }
 
@@ -312,6 +395,30 @@ public class MainActivity extends Activity {
     private static String escape(String text) {
         return String.valueOf(text).replace("&", "&amp;")
                 .replace("<", "&lt;").replace(">", "&gt;");
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        updateFloatButton();
+        if (wantsFloat() && canFloat()) {
+            startBubble();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode,
+                                    Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_OVERLAY) {
+            if (canFloat() && wantsFloat()) {
+                startBubble();
+            } else if (!canFloat()) {
+                Toast.makeText(this,
+                        "Cortana needs the floating icon permission.",
+                        Toast.LENGTH_LONG).show();
+            }
+        }
     }
 
     @Override

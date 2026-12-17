@@ -12,9 +12,14 @@ import html
 import json
 import os
 import re
+import shutil
+import subprocess
+import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 CHAT_MODEL = "qwen2.5:3b-instruct"   # small and fast for talk
 DEEP_MODEL = "qwen2.5:7b-instruct"   # a hard question
@@ -100,6 +105,28 @@ def pick_model(text):
     return chat_model(), 62, "30m"
 
 
+LAST_OLLAMA = {}
+
+
+def _save_ollama(data, model):
+    """Keep the numbers of the last reply for telemetry."""
+    tokens = int(data.get("eval_count") or 0)
+    eval_ns = int(data.get("eval_duration") or 0)
+    stats = {
+        "model": str(model or ""),
+        "at": time.time(),
+        "prompt_tokens": int(data.get("prompt_eval_count") or 0),
+        "tokens": tokens,
+        "load_s": round(float(data.get("load_duration") or 0) / 1e9, 2),
+        "eval_s": round(eval_ns / 1e9, 2),
+        "total_s": round(float(data.get("total_duration") or 0) / 1e9, 2),
+        "tokens_per_s": (round(tokens / (eval_ns / 1e9), 1)
+                         if tokens and eval_ns else 0.0),
+    }
+    LAST_OLLAMA.clear()
+    LAST_OLLAMA.update(stats)
+
+
 def chat(messages, model=None, temperature=0.6, num_predict=80,
          keep_alive="30m", num_ctx=2048):
     """Send the chat to the model and yield the answer in pieces."""
@@ -137,6 +164,7 @@ def chat(messages, model=None, temperature=0.6, num_predict=80,
                 if piece:
                     yield piece
                 if data.get("done"):
+                    _save_ollama(data, model or chat_model())
                     return
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", "replace")[:300]
@@ -163,6 +191,10 @@ def speakable(text):
 # -- web notes for biology, anatomy and biomechanics --------------------
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Halsey"
 SEARCH_URL = "https://lite.duckduckgo.com/lite/?q="
+GOOGLE_URL = "https://www.google.com/search?q="
+BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+              "AppleWebKit/537.36 (KHTML, like Gecko) "
+              "Chrome/124.0.0.0 Safari/537.36")
 
 SCIENCE_RE = re.compile(
     r"""
@@ -252,8 +284,8 @@ def _real_link(href):
     return href
 
 
-def _web_search(query):
-    """Pages for the words: (title, address, snippet). Read only."""
+def _ddg_search(query):
+    """DuckDuckGo results for the words: [(title, address, snippet)]."""
     words = " ".join(str(query or "").split())
     if not words:
         raise WebError("There is nothing to look up.")
@@ -285,6 +317,135 @@ def _web_search(query):
     if not found:
         raise WebError("I found no pages for that.")
     return found
+
+
+_GOOGLE_RESULT_RE = re.compile(
+    r'<a[^>]*href="([^"]+)"[^>]*>(?:(?!</a>).)*?<h3[^>]*>(.*?)</h3>',
+    re.S | re.I)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _browser_path():
+    """The Chrome or Edge program on this PC, or empty for none."""
+    pick = (os.environ.get("CORTANA_BROWSER") or "").strip()
+    if pick and Path(pick).is_file():
+        return pick
+    roots = (os.environ.get("ProgramFiles") or "",
+             os.environ.get("ProgramFiles(x86)") or "",
+             os.environ.get("LOCALAPPDATA") or "")
+    names = (("Google", "Chrome", "Application", "chrome.exe"),
+             ("Microsoft", "Edge", "Application", "msedge.exe"))
+    for root in roots:
+        if not root:
+            continue
+        for parts in names:
+            path = Path(root).joinpath(*parts)
+            if path.is_file():
+                return str(path)
+    return ""
+
+
+def _browser_dom(url, timeout=30):
+    """The page HTML that Chrome or Edge shows, or empty on a miss."""
+    program = _browser_path()
+    if not program:
+        return ""
+    profile = tempfile.mkdtemp(prefix="halsey-google-")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        done = subprocess.run(
+            [program, "--headless=new", "--disable-gpu", "--no-first-run",
+             "--no-default-browser-check", "--disable-extensions",
+             "--user-agent=" + BROWSER_UA, "--lang=en-US",
+             "--user-data-dir=" + profile,
+             "--virtual-time-budget=8000", "--dump-dom", url],
+            capture_output=True, timeout=timeout, creationflags=flags)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    finally:
+        shutil.rmtree(profile, ignore_errors=True)
+    return done.stdout.decode("utf-8", "replace")
+
+
+def _google_items(dom):
+    """Results in a Google page: [(title, link, snippet, host)]."""
+    finds = list(_GOOGLE_RESULT_RE.finditer(dom))
+    items = []
+    for number, found in enumerate(finds):
+        end = finds[number + 1].start() if number + 1 < len(finds) else len(dom)
+        tail = dom[found.end():end]
+        link = html.unescape(found.group(1))
+        if not link.startswith("/") and not re.match(r"^https?://", link, re.I):
+            continue
+        title = _html_text(found.group(2)) or link
+        block = re.search(r'class="[^"]*VwiC3b[^"]*"[^>]*>(.*?)</div>',
+                          tail, re.S)
+        snippet = _html_text(block.group(1)) if block else ""
+        cite = re.search(r"<cite[^>]*>(.*?)</cite>", tail, re.S)
+        host = _html_text(cite.group(1)).split(" ")[0] if cite else ""
+        items.append((title, link, snippet, host))
+    return items
+
+
+def _google_link(link):
+    """The real address behind a Google click link, or empty."""
+    if not link.startswith("/"):
+        return link
+    req = urllib.request.Request(
+        "https://www.google.com" + link,
+        headers={"User-Agent": BROWSER_UA,
+                 "Referer": "https://www.google.com/"})
+    try:
+        with urllib.request.build_opener(_NoRedirect).open(req, timeout=15):
+            return ""
+    except urllib.error.HTTPError as exc:
+        where = str(exc.headers.get("Location") or "")
+        return where if re.match(r"^https?://", where, re.I) else ""
+    except (urllib.error.URLError, OSError, ValueError):
+        return ""
+
+
+def _google_search(query, count=8):
+    """Google results for the words: [(title, address, snippet)]."""
+    words = " ".join(str(query or "").split())
+    if not words:
+        raise WebError("There is nothing to look for.")
+    address = (GOOGLE_URL + urllib.parse.quote_plus(words)
+               + "&num=%d&hl=en&gl=us&pws=0" % count)
+    items = _google_items(_browser_dom(address))
+    ranked = sorted(
+        ((_source_for(host or link)[0], index, title, link, snippet)
+         for index, (title, link, snippet, host) in enumerate(items)),
+        key=lambda item: (item[0], item[1]))
+    found = []
+    last = 0.0
+    for _rank, _index, title, link, snippet in ranked:
+        if len(found) >= min(count, PAGES + 2):
+            break
+        if link.startswith("/"):
+            wait = 1.5 - (time.monotonic() - last)
+            if wait > 0:
+                time.sleep(wait)
+            last = time.monotonic()
+            link = _google_link(link)
+        if link:
+            found.append((title, link, snippet))
+    if not found:
+        raise WebError("I found no pages for that.")
+    return found
+
+
+def _web_search(query):
+    """Pages for the words. Google first, then DuckDuckGo Lite."""
+    try:
+        return _google_search(query)
+    except WebError:
+        pass
+    return _ddg_search(query)
 
 
 def _page_text(url):
