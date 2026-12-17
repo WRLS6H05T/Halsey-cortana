@@ -96,8 +96,9 @@ MIC_R = 15
 TRANSPARENT = "#ff00fe"  # key colour: these pixels are see-through
 
 SYSTEM = """You are Halsey, a calm voice assistant in this room.
-- Your replies are spoken aloud. One sentence; two only if asked. No lists or markdown, except one code block.
-- Code: one block, file name first line (# file: name.py). Say what it does in one sentence.
+- Your replies are spoken aloud. Always use one short sentence, 20 words or less.
+- Keep long details out of speech. Put code, lists, file paths, web links, tables and long numbers in the chat window only. Do not read them aloud.
+- Code: one block, file name first line (# file: name.py). Say what it does in one short sentence.
 - You can open programs and pages, type, press keys, click the named
   buttons on the screen, scroll, research a topic in the background, take
   notes and write code. Never say you cannot.
@@ -106,13 +107,13 @@ SYSTEM = """You are Halsey, a calm voice assistant in this room.
   change nothing and you try nothing against another system.
 - For biology, anatomy and biomechanics, use the web notes when they are
   given. Name the source in a few words. Do not read web links aloud.
-- If unsure, say so.
-- Never ask a question. Answer the owner and stop.
+- If unsure, say so in one short sentence.
+- Never ask a question. Do not ask for the owner's name, title or setup again. Answer the owner and stop.
 - Never talk about being an AI, a model, an interface or a character.
 - Do not use a title unless one is given below.
 """
 
-TITLE_QUESTION = "Before we begin: should I call you sir, miss, or missus?"
+TITLE_QUESTION = "Should I call you sir, miss, or missus?"
 
 # "open google", "can you open google?", "please open google."
 SAY_PREFIX = (r"^(?:halsey[,\s]+)?(?:(?:can|could|would|will)\s+you\s+)?"
@@ -120,8 +121,7 @@ SAY_PREFIX = (r"^(?:halsey[,\s]+)?(?:(?:can|could|would|will)\s+you\s+)?"
 
 # Said at start. The long line is the answer to "are you there".
 INTRO = "Systems online."
-PRESENT = ("Systems online. I am Halsey. Your models stay on your card. "
-           "Ask me anything.")
+PRESENT = "I am Halsey, and your models stay on your card."
 PRESENT_ASK = re.compile(
     r"\b(?:are you there|you there|are you around|are you awake)\b", re.I)
 
@@ -399,6 +399,9 @@ def news_kind(text):
     return "dev"
 
 
+SPEECH_MAX = 150
+
+
 def speakable(text):
     """Cut a capped answer back to its last full sentence."""
     body = str(text or "").strip()
@@ -406,6 +409,32 @@ def speakable(text):
         return body
     cut = max(body.rfind("."), body.rfind("!"), body.rfind("?"))
     return body[:cut + 1] if cut >= 15 else body
+
+
+def speech_text(text, limit=SPEECH_MAX):
+    """Make one short spoken sentence. Code, links and long details stay out."""
+    body = str(text or "")
+    body = re.sub(r"```.*?(?:```|$)", " ", body, flags=re.S)
+    body = re.sub(r"`[^`\n]*`", " ", body)
+    body = re.sub(r"https?://\S+", " ", body)
+    body = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", body)
+    body = re.sub(r"^\s{0,3}(?:#+|[-*+]|\d+[.)])\s+", "", body,
+                  flags=re.M)
+    body = re.sub(r"[*_#>|]+", " ", body)
+    body = " ".join(body.split())
+    if not body:
+        return ""
+    stop = re.search(r"[.!?](?=\s|$)", body)
+    if stop:
+        body = body[:stop.end()].strip()
+    if len(body) > limit:
+        cut = body[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-")
+        if len(cut) < 20:
+            cut = body[:limit].rstrip(" ,;:-")
+        body = cut + "."
+    if body[-1] not in ".!?":
+        body = body.rstrip("\"')]}") + "."
+    return body
 
 
 RESEARCH_STOP = re.compile(
@@ -547,7 +576,7 @@ def web_lookup(text):
     log_error("web lookup: " + ", ".join(n.get("url", "") for n in notes))
     context = (
         "Web notes from the open web. Use them to answer the owner. "
-        "If they do not answer, say so. Keep one or two short sentences for "
+        "If they do not answer, say so. Keep one short sentence for "
         "speaking. Name the source briefly, for example: Source: "
         + source + ". Do not read a link aloud.\n\n"
         + pc_actions.reference_context(notes))
@@ -889,6 +918,7 @@ class OrbApp:
                                        on_drop=self._on_drop_audio)
         self.level = 0.0
         self.title = None
+        self.title_settled = False
         self.away = False
         self.armed = False
         self.listen_timer = None
@@ -966,6 +996,8 @@ class OrbApp:
                 "My last change did not start, so I am back on the old code."))
         if self.title:
             root.after(900, self._start_saved)
+        elif self.title_settled:
+            root.after(900, lambda: self._speak(self._intro_text()))
         else:
             root.after(900, self._ask_title)
 
@@ -1293,14 +1325,14 @@ class OrbApp:
         bat = BASE / "Start Halsey.bat"
         if not bat.is_file():
             log_error("restart: Start Halsey.bat is missing")
-            self.q.put(("say", "The launcher is missing. I will stay open."))
+            self.q.put(("say", "The launcher is missing, so I will stay open."))
             return
         try:
             subprocess.Popen(["cmd", "/c", "start", "", str(bat)],
                              cwd=str(BASE), close_fds=True)
         except OSError as exc:
             log_error("restart failed: " + str(exc))
-            self.q.put(("say", "I cannot restart. I will stay open."))
+            self.q.put(("say", "I cannot restart, so I will stay open."))
             return
         self.close()
 
@@ -1325,8 +1357,9 @@ class OrbApp:
         if not lines:
             self._speak("I have no notes yet.")
             return
-        words = " ".join(ln[2:].strip() for ln in lines[-5:])
-        self._speak("Here are my last notes. " + words[:600])
+        latest = re.sub(r"^-\s*\d{4}-\d{2}-\d{2} \d{2}:\d{2}\s+", "", lines[-1])
+        self._speak("My latest note says: " + latest,
+                    detail="\n".join(lines[-5:]))
 
     def _save_code(self, text):
         """Write the first code block to the projects folder. Returns the name."""
@@ -1473,6 +1506,8 @@ class OrbApp:
             self.away = time.time() - then >= GAP_SECONDS
         except (ValueError, OverflowError):
             self.away = False
+        if "title" in data:
+            self.title_settled = True
         title = data.get("title")
         if title:
             self.title = str(title)
@@ -1504,6 +1539,8 @@ class OrbApp:
 
     # -- speech ---------------------------------------------------------
     def _ask_title(self):
+        if self.title_settled:
+            return
         self.awaiting_title = True
         self.title_tries = 0
         self.state = "listening"
@@ -1521,9 +1558,11 @@ class OrbApp:
             self._set_title(None)
 
     def _intro_text(self):
-        return INTRO + (" " + GAP_LINE if self.away else "")
+        return ("Systems online, and you took your time." if self.away
+                else INTRO)
 
     def _set_title(self, title):
+        self.title_settled = True
         self.awaiting_title = False
         if self.title_timer is not None:
             self.root.after_cancel(self.title_timer)
@@ -1533,17 +1572,24 @@ class OrbApp:
         self._save_memory()
         self._speak(self._intro_text())
 
-    def _speak(self, text):
+    def _speak(self, text, detail=None, chat=True):
+        original = str(text or "")
+        spoken = speech_text(original)
+        if not spoken and detail:
+            spoken = "I put the details in the chat window."
+        if not spoken:
+            spoken = "Done."
         self.speech_id += 1
         sid = self.speech_id
         self.speaking = True
-        self.last_spoken = text
-        self.spoken.append((time.time(), text))
+        self.last_spoken = spoken
+        self.spoken.append((time.time(), spoken))
         self.spoken = self.spoken[-4:]
-        self._chat("Halsey", text)
+        if chat:
+            self._chat("Halsey", detail if detail is not None else original)
         self.state = "speaking"
-        log_error("speak %d chars: %s" % (len(text), str(text)[:70]))
-        if not (self.speaker.enabled and self.speaker.say(text)):
+        log_error("speak %d chars: %s" % (len(spoken), spoken[:70]))
+        if not (self.speaker.enabled and self.speaker.say(spoken)):
             self.speaking = False
             self.state = "idle"
             return
@@ -1601,7 +1647,7 @@ class OrbApp:
                                     sofar.find("? ")) if i >= 0]
                 cut = min(ends) if ends else -1
                 if cut >= 10:
-                    line = sofar[:cut + 1].strip()
+                    line = speech_text(sofar[:cut + 1].strip())
                     if line:
                         early = True
                         sent = cut + 1
@@ -1671,7 +1717,8 @@ class OrbApp:
                     self.state = "error"
                     self._chat("Note", "The model server is not running")
                 elif kind == "say":
-                    self._speak(item[1])
+                    detail = item[2] if len(item) > 2 else item[1]
+                    self._speak(item[1], detail=detail)
                 elif kind == "console":
                     self._console(item[1], item[2])
                 elif kind == "drop":
@@ -1687,7 +1734,7 @@ class OrbApp:
                 elif kind == "say_part":
                     aid, line = item[1]
                     if aid != self.stopped_ask and self.speaker.enabled:
-                        self._speak(line)
+                        self._speak(line, chat=False)
                 elif kind == "done":
                     self.busy = False
                     answer, tail, early, aid = item[1]
@@ -1695,17 +1742,24 @@ class OrbApp:
                     self._save_memory()
                     spoken = tail if early else answer
                     if saved:
-                        spoken = (spoken + f" Saved as {saved}.").strip()
+                        base = speech_text(spoken, 100).rstrip(".!? ")
+                        spoken = ((base + f", saved as {saved}.") if base
+                                  else f"Saved as {saved}.")
                     if aid == self.stopped_ask:
                         # The owner cut her off. Do not play the rest.
+                        if answer:
+                            self._chat("Halsey", answer)
                         if not self.speaking:
                             self.state = "idle"
                             self._open_ears()
                     elif spoken and self.speaker.enabled:
-                        self._speak(speakable(spoken))
-                    elif not self.speaking:
-                        self.state = "idle"
-                        self._open_ears()
+                        self._speak(speech_text(spoken), detail=answer or None)
+                    else:
+                        if answer and not self.speaking:
+                            self._chat("Halsey", answer)
+                        if not self.speaking:
+                            self.state = "idle"
+                            self._open_ears()
         except queue.Empty:
             pass
         self.root.after(80, self._poll)
@@ -1756,11 +1810,8 @@ class OrbApp:
             title = title_from(text)
             if title:
                 self._set_title(title)
-            elif self.title_tries < 1:
-                self.title_tries += 1
-                self._speak("Sorry, I did not catch that. Sir, miss, or missus?")
-                self._arm_title_timer()
             else:
+                # Ask once only. Do not keep asking the setup question.
                 self._set_title(None)
             return
         if PRESENT_ASK.search(text):
@@ -1781,7 +1832,7 @@ class OrbApp:
             if self._research_summary():
                 return
             if "research" in text.lower():
-                self._speak("I have no research yet. Say start research.")
+                self._speak("I have no research yet, so say start research.")
                 return
         if kind == "stop":
             self._stop_research()
@@ -2044,7 +2095,7 @@ class OrbApp:
                 note = pc_actions.use_freebuff(task)
             else:
                 pc_actions.open_app("freebuff")
-                note = "Freebuff is open. Its ads are on the screen."
+                note = "Freebuff is open, and its ads are on the screen."
         except pc_actions.ActionError as exc:
             note = str(exc)
         self.q.put(("say", note))
@@ -2063,7 +2114,7 @@ class OrbApp:
             self._speak("I cannot save the rule: " + str(exc))
             return
         self.messages[0]["content"] = system_prompt(self.title)
-        self._speak("Rule added. I follow it now.")
+        self._speak("Rule added, and I follow it now.")
 
     def _self_code(self, task):
         if not task:
@@ -2134,7 +2185,7 @@ class OrbApp:
         except OSError as exc:
             self._say_edit("I cannot save the change: " + str(exc))
             return
-        self.q.put(("say", "My new code is in. I will restart and check it."))
+        self.q.put(("say", "My new code is in, so I will restart and check it."))
         self.q.put(("restart",))
 
     def _suggest(self, proactive=False):
@@ -2172,7 +2223,7 @@ class OrbApp:
                 fh.write("- " + time.strftime("%Y-%m-%d") + "  " + idea + "\n")
         except OSError:
             pass
-        lead = "From what you ask me, here is an idea. " if proactive else ""
+        lead = "From what you ask me, here is an idea: " if proactive else ""
         self.q.put(("say", lead + idea))
         self.q.put(("action_done",))
 
@@ -2195,7 +2246,7 @@ class OrbApp:
         state = load_research()
         if state and not state.get("done") and not topic:
             self._speak("I am already researching " + state.get("topic", "a topic")
-                        + ". Ask me to summarize it when you are ready.")
+                        + ", so ask me to summarize when you are ready.")
             return
         if not topic:
             topic = self._pick_topic()
@@ -2205,8 +2256,8 @@ class OrbApp:
         state = {"topic": topic, "notes": [], "done": False,
                  "started": time.strftime("%Y-%m-%d %H:%M")}
         save_research(state)
-        self._speak("Research started on " + topic + ". I will read pages in "
-                    "the background. Ask me to summarize when you are ready.")
+        self._speak("Research started on " + topic
+                    + ", and I will read pages in the background.")
         threading.Thread(target=self._research_loop, daemon=True).start()
 
     def _pick_topic(self):
@@ -2271,9 +2322,9 @@ class OrbApp:
             save_research(latest)
 
     def _research_note(self, topic, text):
-        """Two short sentences from one page, for the later summary."""
+        """One short sentence from one page, for the later summary."""
         prompt = ("These words come from one web page about " + topic + ". "
-                  "Write two short sentences for a spoken summary. "
+                  "Write one short sentence for a spoken summary. "
                   "Use only these words. No list, no link, no question."
                   "\n\n" + text)
         try:
@@ -2283,7 +2334,7 @@ class OrbApp:
         except ChatError as exc:
             log_error("research note: " + str(exc))
             return ""
-        return speakable(note)
+        return speech_text(note)
 
     def _research_summary(self):
         """Speak the summary now. False means there is no research at all."""
@@ -2308,20 +2359,20 @@ class OrbApp:
         topic = state.get("topic", "the topic")
         body = "\n".join("- " + note for note in notes)[:3000]
         prompt = ("Here are notes about " + topic + ".\n" + body
-                  + "\nWrite the summary in three short sentences for "
+                  + "\nWrite the summary in one short sentence for "
                   "speaking. No list, no link, no question.")
         try:
             answer = "".join(chat_stream(
                 [{"role": "user", "content": prompt}], model=chat_model(),
-                num_predict=160, keep_alive="30m", num_ctx=4096)).strip()
+                num_predict=80, keep_alive="30m", num_ctx=4096)).strip()
         except ChatError as exc:
             self.q.put(("say", "I cannot write the summary: " + str(exc)))
             self.q.put(("action_done",))
             return
-        answer = speakable(answer) or notes[0]
+        answer = speech_text(answer) or speech_text(notes[0])
         state["summary"] = answer
         save_research(state)
-        self.q.put(("say", "Here is my research on " + topic + ". " + answer))
+        self.q.put(("say", answer))
         self.q.put(("action_done",))
 
     def _stop_research(self):
@@ -2333,8 +2384,7 @@ class OrbApp:
         state["done"] = True
         state["updated"] = time.strftime("%Y-%m-%d %H:%M")
         save_research(state)
-        self._speak("Research stopped. I read " + pages_word(count)
-                    + ". Ask me to summarize it when you are ready.")
+        self._speak("Research stopped after " + pages_word(count) + ".")
 
     def _research_status(self):
         state = load_research()
@@ -2344,10 +2394,10 @@ class OrbApp:
         count = len(state.get("notes", []))
         topic = state.get("topic", "a topic")
         if state.get("done"):
-            self._speak("The research on " + topic + " is done, with "
-                        + pages_word(count) + " read. Ask me to summarize it.")
+            self._speak("The research on " + topic + " is done after "
+                        + pages_word(count) + ", so ask me to summarize.")
             return
-        self._speak("I am researching " + topic + ". I have read "
+        self._speak("I am researching " + topic + " and have read "
                     + pages_word(count) + " so far.")
 
     # -- light security -------------------------------------------------
@@ -2393,7 +2443,8 @@ class OrbApp:
             self.q.put(("say", str(exc)))
             self.q.put(("action_done",))
             return
-        self.q.put(("say", "Latest headlines. " + " ".join(lines)))
+        self.q.put(("say", "Latest headlines: " + "; ".join(lines),
+                    "Latest headlines:\n- " + "\n- ".join(lines)))
         self.q.put(("action_done",))
 
     def _look(self):
@@ -2441,7 +2492,7 @@ def one_shot(question):
         print(answer[len(raw):], end="")
     print()
     speaker = voice.Speaker(enabled=True)
-    speaker.say(answer)
+    speaker.say(speech_text(answer) or "I put the details above.")
     speaker.wait(180)
     return 0
 
