@@ -507,6 +507,18 @@ def lan_ips():
     return found
 
 
+def start_background():
+    """Start the tablet page in a thread. Returns (server, error text)."""
+    port = int(os.environ.get("CORTANA_PORT", "8756"))
+    try:
+        # All network cards, so the tablet can always reach this PC.
+        server = ThreadingHTTPServer(("0.0.0.0", port), Page)
+    except OSError as exc:
+        return None, "Cannot open port %d: %s" % (port, exc)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, ""
+
+
 def serve():
     """Serve the page for the tablet. The tablet finds it by itself."""
     port = int(os.environ.get("CORTANA_PORT", "8756"))
@@ -556,9 +568,19 @@ def main(argv):
         return check()
     if "--serve" in argv:
         return serve()
+    server, error = start_background()
+    if error:
+        log(error)
+    else:
+        log("tablet page on port %d" % server.server_address[1])
     root = tk.Tk()
     Window(root)
-    root.mainloop()
+    try:
+        root.mainloop()
+    finally:
+        if server is not None:
+            server.shutdown()
+            server.server_close()
     return 0
 
 

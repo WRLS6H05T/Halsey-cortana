@@ -57,9 +57,10 @@ Halsey uses `HALSEY_URL` (default `http://127.0.0.1:11434`),
 `HALSEY_EMBED_MODEL` and `HALSEY_VISION_MODEL` when you want to change the
 models.
 
-`--serve` listens on all network cards and prints the address to open, for
-example `http://192.168.1.213:8756/`. Keep it running while you use the
-tablet.
+Both desktop apps start the tablet page by themselves on port 8756. You do
+not need to start a second program. The page listens on all network cards,
+so the tablet app can find this PC, for example at
+`http://192.168.1.213:8756/`. `--serve` runs only the page with no window.
 
 ## Tablet orders
 
@@ -139,9 +140,9 @@ The saved address stays at the top of the screen. The app tries it first, so
 the next start is fast. If the page does not open, the app shows the steps
 and the reason, not a black screen.
 
-On the PC, start `python desktop/cortana.py --serve` first. If the tablet
-finds nothing, let Python through the Windows firewall on the private
-network:
+On the PC, start `python desktop/halsey_chat.py` or `python desktop/cortana.py`.
+The desktop app starts the tablet page by itself. If the tablet finds
+nothing, let the port through the Windows firewall on the private network:
 
 ```
 netsh advfirewall firewall add rule name="Cortana page" dir=in action=allow protocol=TCP localport=8756

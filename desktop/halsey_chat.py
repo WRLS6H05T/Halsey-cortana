@@ -49,6 +49,10 @@ from tkinter import messagebox
 import pc_actions
 import voice
 
+# Let cortana.py share this running module for the tablet page.
+if __name__ == "__main__":
+    sys.modules.setdefault("halsey_chat", sys.modules[__name__])
+
 DEFAULT_MODEL = "qwen2.5-coder:7b"
 CHAT_MODEL = "qwen2.5:3b-instruct"  # small and fast for spoken answers
 CODE_MODEL = "qwen2.5-coder:7b"     # writes code in an answer
@@ -936,6 +940,7 @@ class OrbApp:
         self.stopped_ask = -1
         self.end_at = 0.0
         self.last_spoken = ""
+        self.page_server = None
         self.state = "idle"
         self.messages = [{"role": "system", "content": system_prompt()}]
         self._load_memory()
@@ -988,6 +993,7 @@ class OrbApp:
 
         threading.Thread(target=self._start_ears, daemon=True).start()
         threading.Thread(target=self._warm_models, daemon=True).start()
+        self._start_tablet_page()
         root.after(700, self._watch_window)
         root.after(4000, self._resume_research)
         root.after(20000, self._edit_ok)
@@ -1000,6 +1006,25 @@ class OrbApp:
             root.after(900, lambda: self._speak(self._intro_text()))
         else:
             root.after(900, self._ask_title)
+
+    def _start_tablet_page(self):
+        """Give the tablet app a page to connect to on this PC."""
+        flag = os.environ.get("HALSEY_TABLET_PAGE", "1").strip().lower()
+        if flag in ("0", "off", "false", "no"):
+            return
+        try:
+            import cortana
+            server, error = cortana.start_background()
+        except Exception as exc:
+            log_error("tablet page: " + str(exc))
+            return
+        if server is None:
+            log_error("tablet page: " + error)
+            return
+        self.page_server = server
+        port = server.server_address[1]
+        for address in cortana.lan_ips():
+            log_error("tablet page: http://%s:%d/" % (address, port))
 
     # -- look -----------------------------------------------------------
     def _disc(self, cx, cy, r, fill):
@@ -2460,6 +2485,13 @@ class OrbApp:
             sys.stdout = self._out
         if isinstance(sys.stderr, _Tee):
             sys.stderr = self._err
+        if self.page_server is not None:
+            try:
+                self.page_server.shutdown()
+                self.page_server.server_close()
+            except Exception:
+                pass
+            self.page_server = None
         self.stop_speaking()
         self.listener.stop()
         self.speaker.close()
