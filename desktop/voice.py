@@ -403,7 +403,7 @@ class Listener:
                 condition_on_previous_text=False, temperature=0.0,
                 without_timestamps=True,
                 initial_prompt="ESP-IDF, Arduino, ESP32, PCB, KiCad, GPIO, "
-                               "UART, Halsey.")
+                               "UART, Halsey, Cortana.")
             text = " ".join(s.text.strip() for s in segments).strip()
         except Exception as exc:
             if debug:

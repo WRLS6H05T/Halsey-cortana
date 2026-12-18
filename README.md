@@ -65,6 +65,15 @@ notes.txt in Notepad` or `open youtube.com in Chrome`. You can also say `open Ch
 with youtube.com` or `open File Explorer at Downloads`. A folder name like
 `Downloads` works, and so does a full Windows path.
 
+Cortana on the PC also listens through the microphone, like Halsey. The
+microphone starts with the window. Speak while it is open, or type in the
+text box. The `Mic on` / `Mic off` button turns listening off and on.
+While Cortana speaks, say a loud stop word to cut her off: `stop`,
+`quiet`, `enough`, `wait`, `cortana` or `no`. Then say your next order.
+She ignores her own voice. Voice input uses the same packages and Whisper
+model as Halsey (`faster-whisper`, `sounddevice`, `numpy`; set
+`HALSEY_WHISPER_DIR` to the folder that holds the model).
+
 Both desktop apps start the tablet page by themselves on port 8756. You do
 not need to start a second program. The page listens on all network cards,
 so the tablet app can find this PC, for example at
@@ -172,6 +181,7 @@ yet, because no tablet is connected to this PC.
 | `CORTANA_DEEP_MODEL` | `qwen2.5:7b-instruct` | The model for a hard question. |
 | `CORTANA_CODE_MODEL` | `qwen2.5-coder:7b` | The model for code. |
 | `CORTANA_VOICE` | `Microsoft Hazel Desktop` | The Windows voice to use. |
+| `CORTANA_BARGE_LEVEL` | `0.05` | How loud a stop word must be while Cortana speaks. |
 | `CORTANA_PORT` | `8756` | The port of the tablet page. |
 | `CORTANA_ADB` | Android SDK path | The adb program. |
 

@@ -28,8 +28,8 @@ from pathlib import Path
 
 import brain
 import pc_actions
-import speak
 import tablet
+import voice
 
 BASE = Path(__file__).resolve().parent
 LOG = BASE / "cortana.log"
@@ -357,6 +357,11 @@ def tablet_say(text):
 
 
 # -- the window ---------------------------------------------------------
+LISTEN_LEVEL = 0.012
+BARGE_LEVEL = float(os.environ.get("CORTANA_BARGE_LEVEL", "0.05"))
+BARGE_WORDS = {"stop", "quiet", "enough", "wait", "cortana", "halsey", "no"}
+
+
 class Window:
     """The Cortana window: a terminal that answers and gives orders."""
 
@@ -365,8 +370,19 @@ class Window:
         self.q = queue.Queue()
         self.history = []
         self.busy = False
-        self.speaker = speak.Speaker(name=os.environ.get("CORTANA_VOICE"),
+        self.speaker = voice.Speaker(name=os.environ.get("CORTANA_VOICE"),
                                      enabled=True)
+        self.listener = voice.Listener(on_phrase=self._on_phrase,
+                                       on_level=self._on_level,
+                                       on_end=self._on_end,
+                                       on_drop=self._on_drop_audio)
+        self.speaking = False
+        self.speech_id = 0
+        self.last_spoken = ""
+        self.spoken = []
+        self.level = 0.0
+        self.ticks = 0
+        self.ears_failed = False
         root.title(NAME)
         root.configure(bg="#0b1c26")
         root.geometry("640x420")
@@ -392,9 +408,13 @@ class Window:
         self.entry.bind("<Return>", self._send)
         tk.Button(row, text="Send", command=self._send, bd=0,
                   bg="#35d0ff", fg="#04121a").pack(side="left", padx=(6, 0))
+        self.mic_btn = tk.Button(row, text="Mic on", command=self.toggle_mic,
+                                 bd=0, bg="#35d0ff", fg="#04121a")
+        self.mic_btn.pack(side="left", padx=(6, 0))
 
         self.say("sys", "Cortana on this PC. The brain is Halsey's model.")
         threading.Thread(target=self._start_status, daemon=True).start()
+        threading.Thread(target=self._start_ears, daemon=True).start()
         self.root.after(100, self._poll)
         self.entry.focus_set()
 
@@ -410,10 +430,141 @@ class Window:
     def say(self, tag, text):
         """Add a line in the window and say it out loud."""
         self.line(tag, "Cortana", text)
-        self.speaker.say(text)
+        self._speak(text)
+
+    def _speak(self, text):
+        """Speak a line. Keep the ears open for a loud stop word."""
+        spoken = " ".join(str(text or "").split())
+        if not spoken:
+            return
+        self.speech_id += 1
+        sid = self.speech_id
+        self.speaking = True
+        self.last_spoken = spoken
+        self.spoken.append((time.time(), spoken))
+        self.spoken = self.spoken[-4:]
+        self.listener.min_level = BARGE_LEVEL
+        if not (self.speaker.enabled and self.speaker.say(spoken)):
+            self.speaking = False
+            self.listener.min_level = LISTEN_LEVEL
+            return
+        threading.Thread(target=self._wait_speech, args=(sid,),
+                         daemon=True).start()
+
+    def _wait_speech(self, sid):
+        self.speaker.wait()
+        self.q.put(("speech_done", sid, None))
+
+    def _stop_speaking(self):
+        """Cut the line off and listen again."""
+        if not self.speaking:
+            return
+        self.speech_id += 1
+        self.speaker.stop()
+        self.speaking = False
+        self.listener.min_level = LISTEN_LEVEL
+        self.line("sys", "Voice", "Stopped.")
+
+    def _is_stop(self, text):
+        """True when the words are all stop words, not Cortana's own voice."""
+        words = set(re.findall(r"[a-z0-9']+", text.lower()))
+        if not words or not words <= BARGE_WORDS:
+            return False
+        said = set(re.findall(r"[a-z0-9']+", self.last_spoken.lower()))
+        return len(words & said) < 0.6 * len(words)
+
+    def _is_echo(self, text):
+        """True when the words are Cortana's own voice, not the owner."""
+        words = set(re.findall(r"[a-z0-9']+", text.lower()))
+        if not words:
+            return True
+        if len(words) < 3:
+            return False
+        now = time.time()
+        for when, said in self.spoken:
+            if now - when > 12:
+                continue
+            mine = set(re.findall(r"[a-z0-9']+", said.lower()))
+            if mine and len(words & mine) / len(words) >= 0.8:
+                return True
+        return False
+
+    def _on_phrase(self, text):
+        self.q.put(("phrase", text, None))
+
+    def _on_level(self, level):
+        self.level = level
+
+    def _on_end(self):
+        self.q.put(("thinking", None, None))
+
+    def _on_drop_audio(self, reason, level):
+        pass
+
+    def _start_ears(self):
+        """Start the microphone and the Whisper hearing on this PC."""
+        if voice.mic_permission() != "allow":
+            self.q.put(("voice_note",
+                        "Microphone access is off. Turn it on for desktop "
+                        "apps in Windows Settings.", None))
+            try:
+                voice.open_mic_settings()
+            except Exception:
+                pass
+        try:
+            self.listener.start()
+        except voice.VoiceError as exc:
+            self.ears_failed = True
+            self.q.put(("voice_error", " ".join(str(exc).split()), None))
+            return
+        self.ears_failed = False
+        self.q.put(("voice_ready", None, None))
+
+    def toggle_mic(self):
+        """The Mic button: stop or start hearing the owner."""
+        if not self.listener.alive():
+            self.ears_failed = False
+            self.listener.muted = False
+            self.mic_btn.configure(text="Mic on", bg="#35d0ff",
+                                   fg="#04121a")
+            threading.Thread(target=self._start_ears, daemon=True).start()
+            return
+        self.listener.muted = not self.listener.muted
+        if self.listener.muted:
+            self.listener.stop_phrase()
+            self.listener.min_level = LISTEN_LEVEL
+            self.mic_btn.configure(text="Mic off", bg="#ff5370",
+                                   fg="#04121a")
+        else:
+            self.listener.min_level = (BARGE_LEVEL if self.speaking
+                                       else LISTEN_LEVEL)
+            self.mic_btn.configure(text="Mic on", bg="#35d0ff",
+                                   fg="#04121a")
+
+    def _take_phrase(self, text):
+        """A spoken phrase: a stop word cuts her off, else it is a new turn."""
+        text = " ".join(str(text or "").split())
+        if not text:
+            return
+        if self.speaking and self._is_stop(text):
+            self.line("you", "You", text)
+            self._stop_speaking()
+            return
+        if self.busy or self.speaking:
+            return
+        if self._is_echo(text):
+            return
+        self._take_text(text)
 
     def _poll(self):
         """Take work from other threads on the screen thread."""
+        self.ticks += 1
+        if self.speaking and not self.speaker.busy():
+            self.speaking = False
+            self.listener.min_level = LISTEN_LEVEL
+        if (self.ticks % 60 == 0 and not self.listener.alive()
+                and not self.ears_failed and not self.listener.muted):
+            threading.Thread(target=self._start_ears, daemon=True).start()
         try:
             while True:
                 kind, first, second = self.q.get_nowait()
@@ -421,6 +572,19 @@ class Window:
                     self._show(first, second)
                 elif kind == "error":
                     self._show_error(first)
+                elif kind == "phrase":
+                    self._take_phrase(first)
+                elif kind == "speech_done":
+                    if first == self.speech_id and self.speaking:
+                        self.speaking = False
+                        self.listener.min_level = LISTEN_LEVEL
+                elif kind == "voice_ready":
+                    self.line("sys", "Voice",
+                              "Voice input is on. Say stop to cut me off.")
+                elif kind == "voice_note":
+                    self.line("sys", "Voice", first)
+                elif kind == "voice_error":
+                    self.line("err", "Cortana", first)
                 else:
                     self.line("sys", "Tablet", second)
         except queue.Empty:
@@ -439,6 +603,15 @@ class Window:
         if not text or self.busy:
             return
         self.entry.delete(0, "end")
+        if self.speaking:
+            if self._is_stop(text):
+                self.line("you", "You", text)
+                self._stop_speaking()
+                return
+            self._stop_speaking()
+        self._take_text(text)
+
+    def _take_text(self, text):
         self.line("you", "You", text)
         words = tablet_say(text)
         if words is not None:
@@ -466,6 +639,17 @@ class Window:
     def _show_error(self, text):
         self.busy = False
         self.line("err", "Cortana", text.splitlines()[0])
+
+    def shutdown(self):
+        """Stop the microphone and the voice when the window closes."""
+        try:
+            self.listener.stop()
+        except Exception:
+            pass
+        try:
+            self.speaker.close()
+        except Exception:
+            pass
 
 
 # -- the tablet page ----------------------------------------------------
@@ -695,10 +879,11 @@ def main(argv):
     else:
         log("tablet page on port %d" % server.server_address[1])
     root = tk.Tk()
-    Window(root)
+    window = Window(root)
     try:
         root.mainloop()
     finally:
+        window.shutdown()
         if server is not None:
             server.shutdown()
             server.server_close()
