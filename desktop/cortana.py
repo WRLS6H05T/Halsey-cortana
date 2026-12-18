@@ -37,9 +37,10 @@ NAME = "Cortana"
 
 SYSTEM = """You are Cortana, a calm voice in this room. Halsey is your sister.
 - Your replies are spoken aloud. One sentence; two only if asked.
-- You can open apps on this PC, touch the tablet screen, type on it, press
-  keys, open apps on the tablet and take a picture of it. The owner gives
-  those orders to you.
+- You can open apps, folders, files and links on this PC, put a folder,
+  file or link in an app, touch the tablet screen, type on it, press keys,
+  open apps on the tablet and take a picture of it. The owner gives those
+  orders to you.
 - For biology, anatomy and biomechanics, use the web notes when they are
   given. Name the source in a few words.
 - If unsure, say so. Never ask a question. Never talk about being an AI.
@@ -204,8 +205,70 @@ def _open_order(text):
     return want, force_pc
 
 
+BROWSER_WORDS = ("browser", "web browser", "default browser")
+
+
+def _is_app_name(name):
+    low = " ".join(str(name or "").lower().split()).strip(" .!?")
+    return low in BROWSER_WORDS or pc_actions.has_app(name)
+
+
+def _split_app_target(left, right, word):
+    """Pick the app and the thing to open from an order with two parts."""
+    left = re.sub(r"^(?:the|my)\s+", "", left.strip(" .!?\"'"), flags=re.I)
+    right = re.sub(r"^(?:the|my)\s+", "", right.strip(" .!?\"'"), flags=re.I)
+    if not left or not right:
+        return None, None
+    left_app = _is_app_name(left)
+    right_app = _is_app_name(right)
+    if word == "in":
+        if right_app:
+            return right, left
+        return None, None
+    if word == "at":
+        if left_app and not right_app:
+            return left, right
+        if right_app and not left_app:
+            return right, left
+        return None, None
+    if left_app and not right_app:
+        return left, right
+    if right_app and not left_app:
+        return right, left
+    return None, None
+
+
+def _pc_open(text):
+    """Open a folder, file or link in an app on this PC. Words, or None."""
+    order = _open_order(text)
+    if not order:
+        return None
+    want, _force_pc = order
+    found = re.match(r"(?is)^(.+?)\s+(in|with|using|at)\s+(.+)$", want)
+    if found:
+        app, target = _split_app_target(found.group(1), found.group(3),
+                                        found.group(2).lower())
+        if app and target:
+            if " ".join(app.lower().split()) in BROWSER_WORDS:
+                clean = target.strip(" .!?\"'")
+                if re.match(r"^[A-Za-z0-9-]+$", clean):
+                    pc_actions.open_site(clean.lower() + ".com")
+                    return "Opened %s.com in the browser." % clean.lower()
+                return pc_actions.open_item(clean)
+            return pc_actions.open_with(app, target)
+    if pc_actions.target_hint(want):
+        return pc_actions.open_item(want)
+    return None
+
+
 def desktop_order(text):
-    """Open an app on this PC. Returns words to say, or None if not an app."""
+    """Open an app, folder, file or link on this PC. Words, or None."""
+    try:
+        words = _pc_open(text)
+    except pc_actions.ActionError as exc:
+        return str(exc)
+    if words is not None:
+        return words
     order = _open_order(text)
     if not order:
         return None
@@ -229,6 +292,10 @@ def tablet_order(text):
     text = re.sub(r"(?i)^cortana[,\s]+", "", text)
     text = re.sub(r"(?i)^please\s+", "", text)
     low = text.lower()
+
+    words = _pc_open(text)
+    if words is not None:
+        return words
 
     order = _open_order(text)
     if order:

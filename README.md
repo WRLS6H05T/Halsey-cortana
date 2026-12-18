@@ -59,9 +59,9 @@ models. Both desktop apps open installed Windows apps by name from the
 Start menu, for example `open Discord` or `open Spotify`. Halsey also
 switches to, minimises and closes open apps by name, for example
 `switch to Discord`, `minimise Chrome` or `close Discord`. Halsey asks
-before she closes an app. Halsey can open a folder, file or link in an
-app, for example `open Downloads in File Explorer`, `open notes.txt in
-Notepad` or `open youtube.com in Chrome`. You can also say `open Chrome
+before she closes an app. Both desktop apps can open a folder, file or
+link in an app, for example `open Downloads in File Explorer`, `open
+notes.txt in Notepad` or `open youtube.com in Chrome`. You can also say `open Chrome
 with youtube.com` or `open File Explorer at Downloads`. A folder name like
 `Downloads` works, and so does a full Windows path.
 
@@ -80,6 +80,7 @@ Type these in the window. Anything else goes to the model.
 | `swipe 10 20 30 40` | Drag from one spot to another. |
 | `type Hello World` | Type words on the tablet. |
 | `open discord` | Start an app on this PC from the Start menu. |
+| `open Downloads in File Explorer` | Open a folder, file or link in an app on this PC. |
 | `open youtube` | Start an app on the tablet. `open com.spotify.music` also works. |
 | `open chrome on pc` | Pick the PC app when the name is on both. |
 | `home`, `back`, `wake`, `lock`, `enter` | Press a key. |
