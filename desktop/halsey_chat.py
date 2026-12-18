@@ -87,7 +87,8 @@ RESEARCH_MAX = 6                       # pages for one research
 RESEARCH_GAP = 12                      # seconds between pages
 PENDING = BASE / "edit_pending.json"  # set before a self-edit restart
 ROLLED_BACK = ""                       # name of a file put back at start
-CAPABILITIES = ("open programs and sites, search the web, type and press "
+CAPABILITIES = ("open programs and sites, switch to, minimise and close "
+                "open app windows, search the web, type and press "
                 "keys, click the buttons on the screen, scroll, save notes, "
                 "look up biology, anatomy and biomechanics on the web, read AI "
                 "and hardware news, look at the screen, research a "
@@ -103,9 +104,10 @@ SYSTEM = """You are Halsey, a calm voice assistant in this room.
 - Your replies are spoken aloud. Always use one short sentence, 20 words or less.
 - Keep long details out of speech. Put code, lists, file paths, web links, tables and long numbers in the chat window only. Do not read them aloud.
 - Code: one block, file name first line (# file: name.py). Say what it does in one short sentence.
-- You can open programs and pages, type, press keys, click the named
-  buttons on the screen, scroll, research a topic in the background, take
-  notes and write code. Never say you cannot.
+- You can open programs and pages, switch to, minimise and close app
+  windows, type, press keys, click the named buttons on the screen, scroll,
+  research a topic in the background, take notes and write code. Never say
+  you cannot.
 - For light security you only look: Defender, the firewall and open doors
   of this PC, the red flags of a link, and the certificate of a site. You
   change nothing and you try nothing against another system.
@@ -1934,6 +1936,40 @@ class OrbApp:
         if re.search(r"\bupdate\b.*\b(?:signal ?intel ?go|sigint|the app|"
                      r"my app)\b", text, re.I):
             return ("app_update", None)
+        found = re.match(
+            SAY_PREFIX + r"(?:close|quit|exit|shut\s+down)\s+(?:the\s+)?(.+)$",
+            text, re.I | re.S)
+        if found:
+            name = re.sub(r"\s+(?:app|application|program|window)$", "",
+                          found.group(1).strip(" .!?\"'"), flags=re.I)
+            if name:
+                return ("close", name)
+        found = re.match(
+            SAY_PREFIX + r"(?:minimi[sz]e|minimize|minimise)\s+(?:the\s+)?(.+)$",
+            text, re.I | re.S)
+        if found:
+            name = re.sub(r"\s+(?:app|application|program|window)$", "",
+                          found.group(1).strip(" .!?\"'"), flags=re.I)
+            if name:
+                return ("minimise", name)
+        found = re.match(
+            SAY_PREFIX + r"(?:switch(?:\s+back)?\s+to|go\s+back\s+to|"
+            r"focus(?:\s+on)?|activate)\s+(?:the\s+)?(.+)$",
+            text, re.I | re.S)
+        if found:
+            name = re.sub(r"\s+(?:app|application|program|window)$", "",
+                          found.group(1).strip(" .!?\"'"), flags=re.I)
+            if name:
+                return ("switch", name)
+        found = re.match(
+            SAY_PREFIX + r"bring\s+(?:the\s+)?(.+?)\s+(?:to\s+the\s+front|"
+            r"to\s+front|forward|to\s+the\s+top)[.!?]?$",
+            text, re.I | re.S)
+        if found:
+            name = re.sub(r"\s+(?:app|application|program|window)$", "",
+                          found.group(1).strip(" .!?\"'"), flags=re.I)
+            if name:
+                return ("switch", name)
         found = re.match(r"^(?:halsey[,\s]+)?(?:please\s+)?scroll\s+"
                          r"(up|down)(?:\s+(?:by\s+)?(\d+)"
                          r"(?:\s+(?:lines?|clicks?|steps?))?)?", text, re.I)
@@ -2054,6 +2090,12 @@ class OrbApp:
             return f'type "{shown}"'
         if kind == "press":
             return f"press {value}"
+        if kind == "switch":
+            return f"switch to {value}"
+        if kind == "minimise":
+            return f"minimise {value}"
+        if kind == "close":
+            return f"close {value}"
         if kind == "open":
             return f"open {value}"
         if kind == "site":
@@ -2092,6 +2134,15 @@ class OrbApp:
             elif kind == "scroll":
                 pc_actions.scroll(value)
                 message = ("Scrolled down." if value > 0 else "Scrolled up.")
+            elif kind == "switch":
+                label = pc_actions.switch_app(value)
+                message = f"Switched to {label}."
+            elif kind == "minimise":
+                label = pc_actions.minimise_app(value)
+                message = f"Minimised {label}."
+            elif kind == "close":
+                label = pc_actions.close_app(value)
+                message = f"Closed {label}."
             elif kind == "open":
                 label = pc_actions.open_app(value)
                 message = f"Opened {label}."

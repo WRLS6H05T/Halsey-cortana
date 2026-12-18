@@ -56,7 +56,10 @@ Halsey uses `HALSEY_URL` (default `http://127.0.0.1:11434`),
 `HALSEY_CHAT_MODEL`, `HALSEY_DEEP_MODEL`, `HALSEY_CODE_MODEL`,
 `HALSEY_EMBED_MODEL` and `HALSEY_VISION_MODEL` when you want to change the
 models. Both desktop apps open installed Windows apps by name from the
-Start menu, for example `open Discord` or `open Spotify`.
+Start menu, for example `open Discord` or `open Spotify`. Halsey also
+switches to, minimises and closes open apps by name, for example
+`switch to Discord`, `minimise Chrome` or `close Discord`. Halsey asks
+before she closes an app.
 
 Both desktop apps start the tablet page by themselves on port 8756. You do
 not need to start a second program. The page listens on all network cards,

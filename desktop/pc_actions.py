@@ -3,6 +3,9 @@
 
     look()          take a screenshot and ask the vision model about it
     open_app(name)  start a known program
+    switch_app(name)   bring an open app window to the front
+    minimise_app(name) minimise an open app window
+    close_app(name)    ask an open app window to close, as the X button does
     open_site(url)  open a web address in the browser
     search_url(q)   make a Google search address from words
     type_text(t)    type into the window in front
@@ -1148,6 +1151,193 @@ def open_app(name):
     shown = " ".join(str(name or "").split()).strip(" .!?")[:60]
     raise ActionError("I cannot find " + (shown or "that app")
                       + " on this PC. Say its name as it shows in the Start menu.")
+
+
+# -- open windows -------------------------------------------------------
+WINDOW_HINTS = {
+    "cmd": ("command prompt",),
+    "command prompt": ("command prompt",),
+    "terminal": ("terminal", "command prompt"),
+    "explorer": ("file explorer",),
+    "files": ("file explorer",),
+    "file explorer": ("file explorer",),
+    "calc": ("calculator",),
+    "calculator": ("calculator",),
+    "code": ("visual studio code",),
+    "vs code": ("visual studio code",),
+    "vscode": ("visual studio code",),
+    "edge": ("microsoft edge",),
+    "7 zip": ("7-zip", "7 zip"),
+}
+OWN_TITLES = {"halsey", "cortana", "program manager"}
+SW_RESTORE = 9
+SW_MINIMIZE = 6
+WM_CLOSE = 0x0010
+
+
+def _visible_windows():
+    """Visible windows with a title, in front-to-back order."""
+    if os.name != "nt":
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        found = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def each(hwnd, _extra):
+            if user32.IsWindowVisible(hwnd):
+                size = user32.GetWindowTextLengthW(hwnd)
+                if size > 0:
+                    buf = ctypes.create_unicode_buffer(size + 1)
+                    user32.GetWindowTextW(hwnd, buf, size + 1)
+                    title = " ".join(buf.value.split())
+                    if title:
+                        pid = wintypes.DWORD(0)
+                        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                        found.append({"hwnd": int(hwnd), "title": title,
+                                      "pid": int(pid.value)})
+            return True
+
+        user32.EnumWindows(each, 0)
+        return found
+    except Exception:
+        return []
+
+
+def _window_candidates(name):
+    """Spoken app name plus its aliases and window words."""
+    simple = _app_words(name)
+    key = _app_key(name)
+    words = [simple, key]
+    for lookup in (simple, key):
+        words.extend(APP_ALIASES.get(lookup, ()))
+        words.extend(WINDOW_HINTS.get(lookup, ()))
+    out = []
+    for word in words:
+        word = " ".join(str(word or "").lower().split())
+        if word and word not in out:
+            out.append(word)
+    return out
+
+
+def _window_score(title, candidates):
+    """Lower is a better name match for a window title. None is no match."""
+    low = title.lower()
+    best = None
+    for cand in candidates:
+        if low == cand:
+            score = 0
+        elif (low.startswith(cand + " ") or low.endswith(" - " + cand)
+              or low.startswith(cand + " - ")):
+            score = 4
+        elif re.search(r"(?<![a-z0-9_])" + re.escape(cand)
+                       + r"(?![a-z0-9_])", low):
+            score = 8
+        else:
+            score = None
+            for word in re.findall(r"[a-z0-9+#]+", cand):
+                if len(word) < 3:
+                    continue
+                if re.search(r"(?<![a-z0-9_])" + re.escape(word)
+                             + r"(?![a-z0-9_])", low):
+                    score = 20
+                    break
+        if score is not None and (best is None or score < best):
+            best = score
+    return best
+
+
+def _find_window(name):
+    """The open window for a spoken app name, or None."""
+    candidates = _window_candidates(name)
+    if not candidates:
+        return None
+    best, best_score = None, None
+    for item in _visible_windows():
+        if item["title"].lower() in OWN_TITLES:
+            continue
+        score = _window_score(item["title"], candidates)
+        if score is not None and (best_score is None or score < best_score):
+            best, best_score = item, score
+    return best
+
+
+def _no_window(name):
+    shown = " ".join(str(name or "").split()).strip(" .!?")[:60]
+    return ActionError("I do not see " + (shown or "that app")
+                       + " open on this PC.")
+
+
+def _win32():
+    """Windows calls to move, hide or close one window."""
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.BringWindowToTop.argtypes = [wintypes.HWND]
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetWindowThreadProcessId.argtypes = [
+        wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.AttachThreadInput.argtypes = [
+        wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+    user32.PostMessageW.argtypes = [
+        wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+    return user32, kernel32
+
+
+def switch_app(name):
+    """Bring the open window for this app to the front. Returns its title."""
+    found = _find_window(name)
+    if not found:
+        raise _no_window(name)
+    if os.name != "nt":
+        raise ActionError("This needs Windows.")
+    user32, kernel32 = _win32()
+    hwnd = found["hwnd"]
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, SW_RESTORE)
+    front = user32.GetForegroundWindow()
+    current = kernel32.GetCurrentThreadId()
+    owner = user32.GetWindowThreadProcessId(front, None) if front else 0
+    attached = False
+    if owner and owner != current:
+        attached = bool(user32.AttachThreadInput(current, owner, True))
+    user32.BringWindowToTop(hwnd)
+    user32.SetForegroundWindow(hwnd)
+    if attached:
+        user32.AttachThreadInput(current, owner, False)
+    return found["title"]
+
+
+def minimise_app(name):
+    """Minimise the open window for this app. Returns its title."""
+    found = _find_window(name)
+    if not found:
+        raise _no_window(name)
+    if os.name != "nt":
+        raise ActionError("This needs Windows.")
+    user32, _kernel32 = _win32()
+    user32.ShowWindow(found["hwnd"], SW_MINIMIZE)
+    return found["title"]
+
+
+def close_app(name):
+    """Ask the open window for this app to close, as its X button does."""
+    found = _find_window(name)
+    if not found:
+        raise _no_window(name)
+    if os.name != "nt":
+        raise ActionError("This needs Windows.")
+    user32, _kernel32 = _win32()
+    if not user32.PostMessageW(found["hwnd"], WM_CLOSE, 0, 0):
+        raise ActionError("I cannot ask " + found["title"] + " to close.")
+    return found["title"]
 
 
 FREEBUFF_SCRIPT = (
