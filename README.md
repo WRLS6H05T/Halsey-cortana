@@ -79,6 +79,21 @@ She ignores her own voice. Voice input uses the same packages and Whisper
 model as Halsey (`faster-whisper`, `sounddevice`, `numpy`; set
 `HALSEY_WHISPER_DIR` to the folder that holds the model).
 
+Halsey and Cortana use the models on the card when the `models` folder is
+beside the app (for example `D:\ForgeOnCard\Halsey\models`):
+
+- Ears: `whisper-large-v3-turbo` (about 1.6 GB). Set `HALSEY_WHISPER_MODEL`
+to use another Whisper model.
+- Voice: Kokoro-82M in `models\kokoro` (`kokoro-v1.0.onnx` and
+`voices-v1.0.bin`). It needs the package `kokoro-onnx`
+(`python -m pip install kokoro-onnx`). Set `HALSEY_KOKORO_DIR` for another
+folder and `HALSEY_KOKORO_VOICE` for another voice (default `bf_emma`,
+British English).
+- Memory: `nomic-embed-text` in Ollama finds old notes by meaning.
+
+If the Whisper turbo model is not there, they use `base.en`. If the Kokoro
+files or package are not there, they speak with the Windows voice.
+
 Both desktop apps start the tablet page by themselves on port 8756. You do
 not need to start a second program. The page listens on all network cards,
 so the tablet app can find this PC, for example at

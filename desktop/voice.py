@@ -13,6 +13,10 @@ Settings in .env:
     FORGE_VOICE=on|off
     FORGE_VOICE_NAME=Microsoft Hazel Desktop
     FORGE_VOICE_RATE=2
+
+Optional models on the card (used when present):
+    HALSEY_WHISPER_MODEL=large-v3-turbo   the Whisper model for hearing
+    HALSEY_KOKORO_VOICE=bf_emma           the Kokoro voice for speaking
 """
 
 from __future__ import annotations
@@ -130,6 +134,8 @@ def pick_voice(preferred=None):
 
 def describe():
     """One line for the doctor command."""
+    if kokoro_ready():
+        return f"Kokoro {KOKORO_VOICE} (from {KOKORO_DIR})"
     if not available():
         return "not available (Windows voices only)"
     voices = list_voices()
@@ -178,9 +184,46 @@ def open_mic_settings():
 
 # -- hearing (Whisper) --------------------------------------------------
 RATE = 16000
-MODEL_DIR = Path(os.environ.get("HALSEY_WHISPER_DIR")
-                 or (Path(__file__).resolve().parent / "models"))
-WHISPER_MODEL = os.environ.get("HALSEY_WHISPER_MODEL", "base.en")
+HERE = Path(__file__).resolve().parent
+MODEL_DIR = Path(os.environ.get("HALSEY_WHISPER_DIR") or (HERE / "models"))
+DEFAULT_WHISPER = "large-v3-turbo"
+# Hugging Face cache folders for the models that live on the card.
+WHISPER_CACHES = {
+    "large-v3-turbo": ("models--mobiuslabsgmbh--faster-whisper-large-v3-turbo",
+                       "models--deepdml--faster-whisper-large-v3-turbo-ct2"),
+    "turbo": ("models--mobiuslabsgmbh--faster-whisper-large-v3-turbo",
+              "models--deepdml--faster-whisper-large-v3-turbo-ct2"),
+    "base.en": ("models--Systran--faster-whisper-base.en",),
+    "small.en": ("models--Systran--faster-whisper-small.en",),
+}
+WHISPER_MODEL = os.environ.get("HALSEY_WHISPER_MODEL", "").strip() \
+    or DEFAULT_WHISPER
+
+
+def _local_whisper(name):
+    """The folder of a Whisper model on this computer, or ''."""
+    path = Path(name)
+    if path.is_dir() and (path / "model.bin").is_file():
+        return str(path)
+    for cache in (name,) + WHISPER_CACHES.get(name, ()):
+        folder = MODEL_DIR / cache
+        if (folder / "model.bin").is_file():
+            return str(folder)
+        for snap in sorted(folder.glob("snapshots/*")):
+            if (snap / "model.bin").is_file():
+                return str(snap)
+    return ""
+
+
+def whisper_source():
+    """The model folder when it is here; else the name to load or fetch."""
+    if os.environ.get("HALSEY_WHISPER_MODEL", "").strip():
+        return _local_whisper(WHISPER_MODEL) or WHISPER_MODEL
+    found = _local_whisper(DEFAULT_WHISPER)
+    if found:
+        return found
+    # No large-v3-turbo here: use base.en, from the card if it is there.
+    return _local_whisper("base.en") or "base.en"
 
 
 def _whisper_model():
@@ -197,7 +240,7 @@ def _whisper_model():
     sys.modules.setdefault("av", types.ModuleType("av"))
     try:
         from faster_whisper import WhisperModel
-        return WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8",
+        return WhisperModel(whisper_source(), device="cpu", compute_type="int8",
                             cpu_threads=max(4, min(8, os.cpu_count() or 4)),
                             num_workers=1, download_root=str(MODEL_DIR))
     except Exception as exc:
@@ -481,6 +524,101 @@ def _ssml(text, pitch="-8%"):
     )
 
 
+# -- Kokoro voice (on the card) -----------------------------------------
+KOKORO_DIR = Path(os.environ.get("HALSEY_KOKORO_DIR")
+                  or (HERE / "models" / "kokoro"))
+KOKORO_VOICE = (os.environ.get("HALSEY_KOKORO_VOICE") or "bf_emma").strip()
+KOKORO_LANG = (os.environ.get("HALSEY_KOKORO_LANG") or "en-gb").strip()
+
+_kokoro_voice = None
+_kokoro_lock = threading.Lock()
+_kokoro_bad = False
+
+
+def kokoro_files():
+    """Paths of the Kokoro model and the voice list on this computer."""
+    folder = Path(KOKORO_DIR)
+    chosen = os.environ.get("HALSEY_KOKORO_MODEL", "").strip()
+    if chosen:
+        model = Path(chosen)
+        if not model.is_absolute():
+            model = folder / model
+    else:
+        # kokoro-v1.0.onnx is about 8 times faster than the int8 copy here.
+        model = folder / "kokoro-v1.0.onnx"
+        if not model.is_file() and (folder / "kokoro-v1.0.int8.onnx").is_file():
+            model = folder / "kokoro-v1.0.int8.onnx"
+    chosen = os.environ.get("HALSEY_KOKORO_VOICES", "").strip()
+    voices = Path(chosen) if chosen else (folder / "voices-v1.0.bin")
+    if chosen and not voices.is_absolute():
+        voices = folder / voices
+    return model, voices
+
+
+def kokoro_ready():
+    """True when the Kokoro voice files and package are here."""
+    model, voices = kokoro_files()
+    if not (model.is_file() and voices.is_file()):
+        return False
+    try:
+        import kokoro_onnx  # noqa: F401
+    except Exception:
+        return False
+    return True
+
+
+def _kokoro():
+    """Load the Kokoro voice once. None when it is not here."""
+    global _kokoro_voice, _kokoro_bad
+    with _kokoro_lock:
+        if _kokoro_voice is not None:
+            return _kokoro_voice
+        if _kokoro_bad:
+            return None
+        model, voices = kokoro_files()
+        if not (model.is_file() and voices.is_file()):
+            return None
+        try:
+            from kokoro_onnx import Kokoro
+            _kokoro_voice = Kokoro(str(model), str(voices))
+        except Exception:
+            _kokoro_bad = True
+            return None
+        return _kokoro_voice
+
+
+def _kokoro_write(text, path):
+    """Write one line of speech with Kokoro. False means try Windows."""
+    kokoro = _kokoro()
+    if kokoro is None:
+        return False
+    try:
+        import wave
+        import numpy as np
+        try:
+            speed = float(os.environ.get("HALSEY_KOKORO_SPEED", "1.0"))
+        except ValueError:
+            speed = 1.0
+        samples, rate = kokoro.create(text, voice=KOKORO_VOICE, speed=speed,
+                                      lang=KOKORO_LANG)
+        body = np.asarray(samples, dtype="float32")
+        try:
+            volume = max(0, min(100, int(os.environ.get("FORGE_VOICE_VOLUME",
+                                                       "100"))))
+        except ValueError:
+            volume = 100
+        body = (np.clip(body * (volume / 100.0), -1.0, 1.0) * 32767)
+        body = body.astype("<i2")
+        with wave.open(str(path), "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(int(rate))
+            wav.writeframes(body.tobytes())
+        return True
+    except Exception:
+        return False
+
+
 # -- speaking -----------------------------------------------------------
 class Speaker:
     """A small queue that speaks in the background, so the app stays awake."""
@@ -496,6 +634,7 @@ class Speaker:
         self._queue = queue.Queue()
         self._thread = None
         self._proc = None
+        self._kokoro = False
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._pending = 0
@@ -534,6 +673,12 @@ class Speaker:
             proc = self._proc
             self._pending = 0
         self._free.set()
+        if self._kokoro:
+            try:
+                import winsound
+                winsound.PlaySound(None, 0)
+            except Exception:
+                pass
         if proc is not None and proc.poll() is None:
             try:
                 proc.terminate()
@@ -589,7 +734,33 @@ class Speaker:
         if idle:
             self._free.set()
 
+    def _speak_kokoro(self, text):
+        """Speak with the Kokoro voice on the card. False means use Windows."""
+        if not kokoro_ready():
+            return False
+        with tempfile.TemporaryDirectory(prefix="forge-voice-") as tmp:
+            path = Path(tmp) / "line.wav"
+            if not _kokoro_write(text, path):
+                return False
+            if self._stop.is_set():
+                return True
+            try:
+                import winsound
+            except ImportError:
+                return False
+            self._kokoro = True
+            try:
+                winsound.PlaySound(str(path), winsound.SND_FILENAME
+                                   | winsound.SND_NODEFAULT)
+            except Exception:
+                return False
+            finally:
+                self._kokoro = False
+            return True
+
     def _speak(self, text):
+        if self._speak_kokoro(text):
+            return
         voice = pick_voice(self.name)
         body = [
             "Add-Type -AssemblyName System.Speech",
@@ -633,6 +804,9 @@ class Speaker:
 
 def to_wav(text, path):
     """Write speech to a WAV file. Used to test the voice without sound."""
+    words = clean_text(text)
+    if words and _kokoro_write(words, Path(path)):
+        return Path(path)
     voice = pick_voice()
     body = [
         "Add-Type -AssemblyName System.Speech",
