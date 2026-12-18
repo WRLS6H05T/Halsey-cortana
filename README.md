@@ -55,7 +55,12 @@ python desktop/halsey_chat.py --check       the server, the model and laptop con
 Halsey uses `HALSEY_URL` (default `http://127.0.0.1:11434`),
 `HALSEY_CHAT_MODEL`, `HALSEY_DEEP_MODEL`, `HALSEY_CODE_MODEL`,
 `HALSEY_EMBED_MODEL` and `HALSEY_VISION_MODEL` when you want to change the
-models. Both desktop apps open installed Windows apps by name from the
+models. Both desktop apps can switch models by voice or text. Say
+`use qwen 3.5 9b`, `use gemma 4 12b` or `use qwen 2.5 coder 1.5b`. Say
+`auto model` to go back to the normal choice. Say `what models do you have`
+to hear the list. The newer models on the card are `qwen3.5:4b`,
+`qwen3.5:9b`, `gemma4:12b` and `qwen2.5-coder:1.5b`. Both desktop apps
+open installed Windows apps by name from the
 Start menu, for example `open Discord` or `open Spotify`. Halsey also
 switches to, minimises and closes open apps by name, for example
 `switch to Discord`, `minimise Chrome` or `close Discord`. Halsey asks

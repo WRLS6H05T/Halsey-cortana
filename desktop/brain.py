@@ -32,6 +32,9 @@ DEEP_ASK = re.compile(
 CODE_ASK = re.compile(
     r"\b(?:code|script|program|function|sketch|python|arduino|c\+\+|ino)\b",
     re.I)
+MODEL_ASK = re.compile(
+    r"\b(?:what|which|list|tell me)\b.*\bmodels?\b|"
+    r"\bmodels? (?:do you|can you) (?:have|use)\b", re.I)
 
 
 class BrainError(RuntimeError):
@@ -78,9 +81,10 @@ def list_models():
 
 def _same(left, right):
     """True when two model names point at the same model."""
-    def base(name):
-        return str(name).split(":")[0].strip().lower()
-    return base(left) == base(right)
+    def norm(name):
+        text = str(name).strip().lower()
+        return text if ":" in text else text + ":latest"
+    return norm(left) == norm(right)
 
 
 def has_model(name):
@@ -91,13 +95,122 @@ def has_model(name):
         return False
 
 
+USE_MODEL = re.compile(
+    r"^(?:cortana[,\s]+)?(?:please\s+)?(?:use|"
+    r"switch\s+(?:the\s+)?model\s+to|change\s+(?:the\s+)?model\s+to|"
+    r"set\s+(?:the\s+)?model\s+to|talk\s+(?:with|using))\s+"
+    r"(?:the\s+)?(?:model\s+)?(.+?)(?:\s+model)?[.!?]*$", re.I | re.S)
+AUTO_MODEL = re.compile(
+    r"^(?:cortana[,\s]+)?(?:please\s+)?(?:"
+    r"(?:use|switch(?:\s+back)?\s+to|go\s+back\s+to|back\s+to)\s+"
+    r"(?:the\s+)?(?:automatic|auto|default|normal)(?:\s+model)?|"
+    r"(?:automatic|auto|default|normal)\s+model|"
+    r"reset\s+(?:the\s+)?model(?:\s+choice)?)[.!?]*$", re.I)
+_NUM_WORDS = {
+    "zero": "0", "one": "1", "two": "2", "three": "3", "four": "4",
+    "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9",
+    "ten": "10", "eleven": "11", "twelve": "12", "fifteen": "15",
+    "point": ".",
+}
+_NUM_RE = re.compile(r"\b(?:" + "|".join(_NUM_WORDS) + r")\b")
+CHOSEN_MODEL = {"name": ""}
+
+
+def _norm_model(text):
+    """Turn 'Qwen 3.5 nine B' into 'qwen359b' for an easy match."""
+    low = _NUM_RE.sub(lambda m: _NUM_WORDS[m.group(0)],
+                      str(text or "").lower())
+    return re.sub(r"[^a-z0-9]", "", low)
+
+
+def _chat_models(names=None):
+    """The model names that can talk. The notes finder is not one."""
+    if names is None:
+        try:
+            names = list_models()
+        except BrainError:
+            return []
+    return [n for n in names if n and "embed" not in n.lower()]
+
+
+def resolve_model(phrase, names=None):
+    """Match a spoken or typed model name to a model on the server. Else ''."""
+    names = _chat_models(names)
+    want = _norm_model(phrase)
+    if not want:
+        return ""
+    for name in names:
+        if _norm_model(name) == want:
+            return name
+    bases = [n for n in names
+             if _norm_model(n.split(":", 1)[0]) == want]
+    if len(bases) == 1:
+        return bases[0]
+    if bases:
+        for pick in (deep_model(), chat_model(), code_model()):
+            for name in bases:
+                if _same(name, pick):
+                    return name
+        for name in bases:
+            if name.lower().endswith(":latest"):
+                return name
+        return sorted(bases)[-1]
+    loose = [n for n in names
+             if _norm_model(n.split(":", 1)[0]).startswith(want)]
+    if len(loose) == 1:
+        return loose[0]
+    return ""
+
+
+def use_model_order(text):
+    """Read 'use <model>' or 'auto model'. Return a reply to speak, or None."""
+    text = " ".join(str(text or "").split())
+    if not text:
+        return None
+    if AUTO_MODEL.match(text):
+        CHOSEN_MODEL["name"] = ""
+        return "Back to automatic model choice."
+    found = USE_MODEL.match(text)
+    if not found:
+        return None
+    names = _chat_models()
+    if not names:
+        return "I cannot reach the models on this PC right now."
+    phrase = found.group(1).strip(" .!?\"'")
+    name = resolve_model(phrase, names)
+    if not name:
+        return ("I do not have that model on this PC. "
+                "Say what models do you have.")
+    CHOSEN_MODEL["name"] = name
+    return "Using " + name + " now."
+
+
+def models_reply(text):
+    """Read 'what models do you have'. Return a reply to speak, or None."""
+    if not MODEL_ASK.search(text) or re.search(r"\bollama\b", text, re.I):
+        return None
+    try:
+        names = _chat_models(list_models())
+    except BrainError:
+        return "I cannot reach the models on this PC right now."
+    if not names:
+        return "I do not see the models on this PC."
+    chosen = CHOSEN_MODEL["name"]
+    if chosen:
+        return ("I use " + chosen + " now. Models on the PC: "
+                + ", ".join(names) + ".")
+    return "Models on the PC: " + ", ".join(names) + "."
+
+
 def pick_model(text):
     """The model for this request, its token cap and its keep time.
 
     Code goes to the coder. A hard question goes to the big model. A normal
     reply stays on the small fast one. A model that is not there is skipped,
-    so the answer still starts.
+    so the answer still starts. 'Use <model>' picks one by voice.
     """
+    if CHOSEN_MODEL["name"]:
+        return CHOSEN_MODEL["name"], 400, "10m"
     if CODE_ASK.search(text) and has_model(code_model()):
         return code_model(), 400, "10m"
     if DEEP_ASK.search(text) and has_model(deep_model()):
@@ -135,6 +248,7 @@ def chat(messages, model=None, temperature=0.6, num_predict=80,
         "messages": messages,
         "stream": True,
         "keep_alive": keep_alive,
+        "think": False,  # answer only; no long thinking block
         "options": {
             "temperature": temperature,
             "num_predict": num_predict,

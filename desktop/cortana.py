@@ -619,6 +619,11 @@ class Window:
             self.history.append({"role": "assistant", "content": words})
             self.say("sys", words)
             return
+        for handler in (brain.use_model_order, brain.models_reply):
+            reply = handler(text)
+            if reply is not None:
+                self.say("sys", reply)
+                return
         self.busy = True
         threading.Thread(target=self._ask, args=(text,), daemon=True).start()
 
