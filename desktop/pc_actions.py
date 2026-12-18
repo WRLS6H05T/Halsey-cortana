@@ -1153,6 +1153,240 @@ def open_app(name):
                       + " on this PC. Say its name as it shows in the Start menu.")
 
 
+# -- open an app with a folder, file or link ----------------------------
+HOME_FOLDERS = {
+    "downloads": "Downloads", "download": "Downloads",
+    "documents": "Documents", "document": "Documents", "docs": "Documents",
+    "desktop": "Desktop",
+    "pictures": "Pictures", "photos": "Pictures",
+    "music": "Music",
+    "videos": "Videos", "video": "Videos",
+    "home": "",
+}
+BROWSER_APPS = {"browser", "web browser", "default browser", "chrome",
+                "google chrome", "edge", "microsoft edge", "firefox",
+                "mozilla firefox", "brave", "brave browser", "opera",
+                "vivaldi"}
+APP_TITLES = {
+    "files": "File Explorer", "explorer": "File Explorer",
+    "file explorer": "File Explorer",
+    "chrome": "Chrome", "google chrome": "Chrome",
+    "edge": "Edge", "microsoft edge": "Edge",
+    "notepad": "Notepad", "paint": "Paint",
+    "cmd": "Command Prompt", "command prompt": "Command Prompt",
+    "terminal": "Terminal", "powershell": "PowerShell",
+    "code": "VS Code", "vs code": "VS Code",
+    "visual studio code": "VS Code", "vscode": "VS Code",
+    "calculator": "Calculator", "calc": "Calculator",
+    "task manager": "Task Manager", "settings": "Settings",
+    "freebuff": "Freebuff",
+}
+
+
+def _clean_target(text):
+    """A spoken folder, file or link with filler words removed."""
+    out = " ".join(str(text or "").strip().split()).strip(" .!?\"'")
+    out = re.sub(r"^(?:the|my)\s+", "", out, flags=re.I)
+    out = re.sub(r"^file\s+(?=\S)", "", out, flags=re.I)
+    return out.strip()
+
+
+def _is_path_like(text):
+    return bool(re.match(r"^(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|\.{1,2}[\\/])", text))
+
+
+def _known_folder(name):
+    low = " ".join(str(name or "").lower().split())
+    low = re.sub(r"^(?:folder|directory)\s+", "", low)
+    low = re.sub(r"\s+(?:folder|directory)$", "", low).strip()
+    if low not in HOME_FOLDERS:
+        return None
+    sub = HOME_FOLDERS[low]
+    home = Path.home()
+    tries = [home / sub, home / "OneDrive" / sub] if sub else [home]
+    for path in tries:
+        if path.is_dir():
+            return path
+    return None
+
+
+def _common_folders():
+    home = Path.home()
+    found = []
+    for sub in ("Desktop", "Documents", "Downloads", "Pictures",
+                "Music", "Videos"):
+        for base in (home, home / "OneDrive"):
+            path = base / sub
+            if path.is_dir() and path not in found:
+                found.append(path)
+    return found
+
+
+def _find_file(name):
+    for root in _common_folders():
+        path = root / name
+        try:
+            if path.is_file():
+                return path
+        except OSError:
+            continue
+    return None
+
+
+def resolve_target(text):
+    """Read a spoken folder, file or link as (kind, value)."""
+    raw = _clean_target(text)
+    if not raw:
+        raise ActionError("Tell me what to open.")
+    if re.match(r"^https?://", raw, re.I):
+        return "link", raw
+    folder = _known_folder(raw)
+    if folder is not None:
+        return "folder", str(folder)
+    if _is_path_like(raw):
+        path = Path(os.path.expandvars(os.path.expanduser(raw)))
+        if path.is_dir():
+            return "folder", str(path)
+        if path.is_file():
+            return "file", str(path)
+        raise ActionError("I cannot find " + raw + " on this PC.")
+    if not re.search(r"[\\/]", raw) and "." in raw:
+        path = _find_file(raw)
+        if path is not None:
+            return "file", str(path)
+    if re.match(r"^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?:/\S*)?$", raw):
+        return "link", "https://" + raw
+    if re.search(r"\b(?:folder|directory)\b", raw, re.I):
+        raise ActionError("I cannot find the folder " + raw + " on this PC.")
+    raise ActionError("I cannot find " + raw + ". Use a folder name, "
+                      "a file path or a web address.")
+
+
+def target_hint(text):
+    """Say if a bare open order names a folder, file or path, else None."""
+    raw = _clean_target(text)
+    if not raw:
+        return None
+    if _known_folder(raw) is not None:
+        return "folder"
+    if _is_path_like(raw):
+        return "path"
+    if not re.search(r"[\\/]", raw) and "." in raw and _find_file(raw):
+        return "file"
+    return None
+
+
+def open_item(text):
+    """Open a folder, file or link with the normal Windows program."""
+    kind, value = resolve_target(text)
+    if kind == "link":
+        url = open_site(value)
+        shown = re.sub(r"^https?://", "", url, flags=re.I).rstrip("/")
+        return "Opened " + shown + " in the browser."
+    try:
+        os.startfile(value)
+    except OSError as exc:
+        raise ActionError("I cannot open " + Path(value).name + ": "
+                          + str(exc)) from exc
+    if kind == "folder":
+        shown = ("home" if Path(value) == Path.home()
+                 else (Path(value).name or value))
+        return "Opened " + shown + " in File Explorer."
+    return "Opened " + (Path(value).name or value) + "."
+
+
+def _find_shortcut(name, key):
+    """A Start menu shortcut file for this app, or None."""
+    names = {key}
+    for word in (name, APP_ALIASES.get(key, ())):
+        if isinstance(word, str):
+            names.add(_app_key(word))
+        else:
+            for alias in word:
+                names.add(_app_key(alias))
+    names.discard("")
+    for env_name in ("APPDATA", "ProgramData"):
+        root = os.environ.get(env_name)
+        if not root:
+            continue
+        folder = Path(root).joinpath("Microsoft", "Windows", "Start Menu",
+                                     "Programs")
+        if not folder.is_dir():
+            continue
+        try:
+            for path in folder.rglob("*.lnk"):
+                if _app_key(path.stem) in names:
+                    return path
+        except OSError:
+            continue
+    return None
+
+
+def _shortcut_target(path):
+    """The program a shortcut starts, or "" for a packaged app."""
+    try:
+        out = _ps("$w = New-Object -ComObject WScript.Shell\n"
+                  "$s = $w.CreateShortcut(" + _quote(str(path)) + ")\n"
+                  "Write-Output $s.TargetPath\n", timeout=20)
+    except ActionError:
+        return ""
+    exe = out.strip().strip('"')
+    return exe if exe and Path(exe).is_file() else ""
+
+
+def _app_target(name):
+    """Program and short label to start an app with an argument."""
+    simple = _app_words(name)
+    key = _app_key(name)
+    target = APPS.get(simple) or APPS.get(key)
+    if target:
+        low = target.lower()
+        if low.startswith(("ms-", "shell:")) or low.endswith(".lnk"):
+            raise ActionError("I cannot put something in " + simple + ".")
+        label = APP_TITLES.get(simple) or APP_TITLES.get(key) or simple.title()
+        return label, target
+    found = _find_installed(key)
+    if found:
+        shortcut = _find_shortcut(found["name"], key)
+        exe = _shortcut_target(shortcut) if shortcut else ""
+        if exe:
+            return found["name"], exe
+        raise ActionError("I can open " + found["name"] + ", but I cannot "
+                          "put something in it. Try File Explorer, Chrome, "
+                          "Edge or Notepad.")
+    shown = " ".join(str(name or "").split()).strip(" .!?")[:60]
+    raise ActionError("I cannot find " + (shown or "that app")
+                      + " on this PC. Say its name as it shows in the Start menu.")
+
+
+def open_with(name, target):
+    """Open an app with a folder, file or link in it. Returns a short line."""
+    simple = _app_words(name)
+    if not simple:
+        raise ActionError("Tell me which app to use.")
+    keys = {simple.lower(), _app_key(name)}
+    browser = bool(keys & BROWSER_APPS)
+    raw = _clean_target(target)
+    try:
+        kind, value = resolve_target(target)
+    except ActionError:
+        if browser and re.match(r"^[A-Za-z0-9-]+$", raw):
+            kind, value = "link", "https://" + raw.lower() + ".com"
+        else:
+            raise
+    if kind == "link" and not browser:
+        raise ActionError("I can open a link in Chrome or Edge.")
+    label, program = _app_target(name)
+    arg = _quote('"' + value.replace('"', '') + '"')
+    _ps("Start-Process -FilePath " + _quote(program)
+        + " -ArgumentList " + arg + "\nWrite-Output 'ok'\n", timeout=20)
+    if kind == "link":
+        shown = re.sub(r"^https?://", "", value, flags=re.I).rstrip("/")
+    else:
+        shown = Path(value).name or value
+    return "Opened " + shown + " in " + label + "."
+
+
 # -- open windows -------------------------------------------------------
 WINDOW_HINTS = {
     "cmd": ("command prompt",),

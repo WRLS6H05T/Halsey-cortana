@@ -87,9 +87,10 @@ RESEARCH_MAX = 6                       # pages for one research
 RESEARCH_GAP = 12                      # seconds between pages
 PENDING = BASE / "edit_pending.json"  # set before a self-edit restart
 ROLLED_BACK = ""                       # name of a file put back at start
-CAPABILITIES = ("open programs and sites, switch to, minimise and close "
-                "open app windows, search the web, type and press "
-                "keys, click the buttons on the screen, scroll, save notes, "
+CAPABILITIES = ("open programs, folders, files and sites in an app, switch "
+                "to, minimise and close open app windows, search the web, "
+                "type and press keys, click the buttons on the screen, scroll, "
+                "save notes, "
                 "look up biology, anatomy and biomechanics on the web, read AI "
                 "and hardware news, look at the screen, research a "
                 "topic in the background and summarize it, run a light "
@@ -104,10 +105,10 @@ SYSTEM = """You are Halsey, a calm voice assistant in this room.
 - Your replies are spoken aloud. Always use one short sentence, 20 words or less.
 - Keep long details out of speech. Put code, lists, file paths, web links, tables and long numbers in the chat window only. Do not read them aloud.
 - Code: one block, file name first line (# file: name.py). Say what it does in one short sentence.
-- You can open programs and pages, switch to, minimise and close app
-  windows, type, press keys, click the named buttons on the screen, scroll,
-  research a topic in the background, take notes and write code. Never say
-  you cannot.
+- You can open programs, folders, files and pages, switch to, minimise
+  and close app windows, type, press keys, click the named buttons on the
+  screen, scroll, research a topic in the background, take notes and write
+  code. Never say you cannot.
 - For light security you only look: Defender, the firewall and open doors
   of this PC, the red flags of a link, and the certificate of a site. You
   change nothing and you try nothing against another system.
@@ -124,6 +125,40 @@ TITLE_QUESTION = "Should I call you sir, miss, or missus?"
 # "open google", "can you open google?", "please open google."
 SAY_PREFIX = (r"^(?:halsey[,\s]+)?(?:(?:can|could|would|will)\s+you\s+)?"
               r"(?:please\s+)?")
+
+# Spoken words for the web browser when no browser name is given.
+BROWSER_WORDS = ("browser", "web browser", "default browser")
+
+
+def _is_app_name(name):
+    low = " ".join(str(name or "").lower().split()).strip(" .!?")
+    return low in BROWSER_WORDS or pc_actions.has_app(name)
+
+
+def _split_app_target(left, right, word):
+    """Pick the app and the thing to open from an order with two parts."""
+    left = re.sub(r"^(?:the|my)\s+", "", left.strip(" .!?\"'"), flags=re.I)
+    right = re.sub(r"^(?:the|my)\s+", "", right.strip(" .!?\"'"), flags=re.I)
+    if not left or not right:
+        return None, None
+    left_app = _is_app_name(left)
+    right_app = _is_app_name(right)
+    if word == "in":
+        if right_app:
+            return right, left
+        return None, None
+    if word == "at":
+        if left_app and not right_app:
+            return left, right
+        if right_app and not left_app:
+            return right, left
+        return None, None
+    # "with" or "using": either side may be the app.
+    if left_app and not right_app:
+        return left, right
+    if right_app and not left_app:
+        return right, left
+    return None, None
 
 # Said at start. The long line is the answer to "are you there".
 INTRO = "Systems online."
@@ -2045,6 +2080,26 @@ class OrbApp:
             query = found.group(1).strip().rstrip(".!?")
             if query:
                 return ("search", query)
+        # Open something in an app: "open Downloads in File Explorer",
+        # "open Chrome with youtube.com", "open notes.txt with Notepad".
+        found = re.match(
+            SAY_PREFIX + r"(?:open|open up|launch|start)\s+(.+?)\s+"
+            r"(in|with|using|at)\s+(.+?)[.!?]?$", text, re.I | re.S)
+        if found:
+            app, target = _split_app_target(found.group(1), found.group(3),
+                                            found.group(2).lower())
+            if app and target:
+                if app.lower() in BROWSER_WORDS:
+                    clean = target.strip(" .!?\"'")
+                    if re.match(r"^[A-Za-z0-9-]+$", clean):
+                        return ("site", clean.lower() + ".com")
+                    return ("open_item", clean)
+                return ("open_with", (app, target))
+        # Open a folder, file or path with its normal program.
+        found = re.match(
+            SAY_PREFIX + r"(?:open|open up|launch)\s+(.+)$", text, re.I | re.S)
+        if found and pc_actions.target_hint(found.group(1)):
+            return ("open_item", found.group(1).strip(" .!?\"'"))
         # One bare word: a PC app if we have it, else a .com site.
         found = re.match(
             SAY_PREFIX + r"(?:open|open up|launch|go to|pull up|bring up|"
@@ -2096,6 +2151,10 @@ class OrbApp:
             return f"minimise {value}"
         if kind == "close":
             return f"close {value}"
+        if kind == "open_item":
+            return f"open {value}"
+        if kind == "open_with":
+            return f"open {value[1]} in {value[0]}"
         if kind == "open":
             return f"open {value}"
         if kind == "site":
@@ -2143,6 +2202,10 @@ class OrbApp:
             elif kind == "close":
                 label = pc_actions.close_app(value)
                 message = f"Closed {label}."
+            elif kind == "open_item":
+                message = pc_actions.open_item(value)
+            elif kind == "open_with":
+                message = pc_actions.open_with(value[0], value[1])
             elif kind == "open":
                 label = pc_actions.open_app(value)
                 message = f"Opened {label}."
