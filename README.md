@@ -99,6 +99,33 @@ not need to start a second program. The page listens on all network cards,
 so the tablet app can find this PC, for example at
 `http://192.168.1.213:8756/`. `--serve` runs only the page with no window.
 
+## ESP32 coding team and terminal
+
+Ask Halsey for ESP32 code, for example `write ESP32 code for a BME280 sensor
+on GPIO 21 and 22`. She hands the job to sub agents: the scout reads
+datasheets and notes, the pins agent checks the board and the pin rules, the
+coder writes the code, and the checker tests it with ESP32 rules. The parts
+are looked up in parallel. The coding terminal shows the task, each sub
+agent, the datasheet text and the extra context. It opens by itself and
+saves a copy to `coding_terminal.log`.
+
+Say `show coding terminal` or `hide coding terminal`, or use the right-click
+menu. `open terminal` alone still opens Windows Terminal. Set
+`HALSEY_SUBAGENTS` (1 to 4, default 3) to change how many parts load side by
+side.
+
+Halsey can update and reset herself:
+
+| Order | What happens |
+| --- | --- |
+| `update yourself` | Install a newer copy from the `updates` folder and restart. |
+| `change your code to ...` | Ask the model for a one-function change to her own code, then restart. |
+| `reset yourself` | Clear the talk and the picked model, then restart. |
+
+If `Start Halsey.bat` is missing, a restart starts `halsey_chat.py` again
+with Python. A self-edit that does not start is rolled back on the next
+start.
+
 ## Tablet and PC orders
 
 Type these in the window. Anything else goes to the model.

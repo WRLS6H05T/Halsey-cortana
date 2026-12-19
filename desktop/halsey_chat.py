@@ -22,6 +22,12 @@ Settings (optional):
     HALSEY_TIMEOUT=900
 
 Say "use qwen 3.5 9b" to pick a model. Say "auto model" to go back.
+
+Say "write ESP32 code for a BME280 on GPIO 21 and 22" to start the coding
+team. The coding terminal shows the sub agents, the datasheets and the
+extra context. Say "show coding terminal" or "hide coding terminal".
+Say "reset yourself" to clear the talk and restart. Say "update yourself"
+to install a newer copy from the updates folder.
 """
 
 from __future__ import annotations
@@ -48,6 +54,7 @@ import time
 import tkinter as tk
 from tkinter import messagebox
 
+import esp32_team
 import pc_actions
 import voice
 
@@ -79,7 +86,8 @@ IDENTITY = re.compile(
 VERSION_FILE = BASE / "version.txt"
 UPDATE_DIR = BASE / "updates"
 BACKUP_DIR = BASE / "backup"
-UPDATE_FILES = ("halsey_chat.py", "voice.py", "pc_actions.py")
+UPDATE_FILES = ("halsey_chat.py", "voice.py", "pc_actions.py",
+                "esp32_team.py")
 SELF_FILE = BASE / "self.md"          # rules the owner gave her
 IDEAS = BASE / "ideas.md"             # feature ideas she has said
 HEARD = BASE / "heard.log"
@@ -96,7 +104,9 @@ CAPABILITIES = ("open programs, folders, files and sites in an app, switch "
                 "look up biology, anatomy and biomechanics on the web, read AI "
                 "and hardware news, look at the screen, research a "
                 "topic in the background and summarize it, run a light "
-                "security check, open Freebuff with a task, update from the card")
+                "security check, open Freebuff with a task, update your own "
+                "code, reset yourself, and code for an ESP32 with sub agents "
+                "in a coding terminal that shows datasheets and notes")
 SIZE = 260
 CENTER = SIZE // 2
 MIC_Y = 20                     # the mute button above the circle
@@ -256,7 +266,8 @@ def apply_update(version, folder):
     try:
         BACKUP_DIR.mkdir(exist_ok=True)
         for name in UPDATE_FILES:
-            shutil.copy2(BASE / name, BACKUP_DIR / name)
+            if (BASE / name).is_file():
+                shutil.copy2(BASE / name, BACKUP_DIR / name)
         for name in UPDATE_FILES:
             temp = BASE / (name + ".new")
             shutil.copy2(Path(folder) / name, temp)
@@ -271,8 +282,11 @@ def apply_update(version, folder):
             except OSError:
                 pass
         for name in UPDATE_FILES:
+            backup = BACKUP_DIR / name
+            if not backup.is_file():
+                continue
             try:
-                shutil.copy2(BACKUP_DIR / name, BASE / name)
+                shutil.copy2(backup, BASE / name)
             except OSError:
                 pass
         raise UpdateError(f"The update failed: {exc}") from exc
@@ -583,6 +597,21 @@ SCREEN_PHRASES = (
 
 YES_WORDS = {"yes", "yeah", "yep", "sure", "ok", "okay", "do it",
              "go ahead", "please do", "affirmative"}
+
+# Orders for the coding terminal. "open terminal" alone still opens the
+# Windows terminal app.
+SHOW_TERMINAL = re.compile(
+    r"^(?:halsey[,\s]+)?(?:please\s+)?(?:"
+    r"(?:show|display)\s+(?:the\s+|your\s+|my\s+)?"
+    r"(?:(?:coding|esp32|code|datasheet|notes?)\s+)?terminal(?:s)?|"
+    r"(?:open|bring\s+up)\s+(?:the\s+|your\s+)?"
+    r"(?:coding|esp32|code|datasheet)\s+terminal(?:s)?)[.!?]*$", re.I)
+HIDE_TERMINAL = re.compile(
+    r"^(?:halsey[,\s]+)?(?:please\s+)?(?:"
+    r"hide\s+(?:the\s+|your\s+|my\s+)?"
+    r"(?:(?:coding|esp32|code|datasheet|notes?)\s+)?terminal(?:s)?|"
+    r"close\s+(?:the\s+|your\s+)?"
+    r"(?:coding|esp32|code|datasheet)\s+terminal(?:s)?)[.!?]*$", re.I)
 
 
 class ChatError(RuntimeError):
@@ -1119,7 +1148,11 @@ class OrbApp:
 
         self.chat = None
         self.chat_win = None
+        self.term = None
+        self.term_win = None
+        self.team_result = None
         self._make_chat()
+        self._make_terminal()
 
         self.menu = tk.Menu(root, tearoff=0)
 
@@ -1307,6 +1340,11 @@ class OrbApp:
                       command=voice.open_mic_settings)
         m.add_command(label="Show chat" if self.chat_win.state() == "withdrawn"
                       else "Hide chat", command=self._toggle_chat)
+        m.add_command(label="Show coding terminal"
+                      if self.term_win is None
+                      or self.term_win.state() == "withdrawn"
+                      else "Hide coding terminal",
+                      command=self._toggle_terminal)
         m.add_separator()
         m.add_command(label="Close", command=self.close)
         try:
@@ -1380,6 +1418,99 @@ class OrbApp:
             self._show_chat()
         else:
             self._hide_chat()
+
+    # -- coding terminal ------------------------------------------------
+    def _make_terminal(self):
+        """A terminal window for the ESP32 sub agents and their context."""
+        win = tk.Toplevel(self.root)
+        win.title("Halsey - ESP32 coding terminal")
+        win.configure(bg=CHAT_BG)
+        win.minsize(420, 240)
+        win.geometry("780x480+110+110")
+        win.protocol("WM_DELETE_WINDOW", self._hide_terminal)
+        box = tk.Text(win, width=100, height=28, bg="#071018", fg=CHAT_FG,
+                      font=("Consolas", 10), wrap="word", bd=0,
+                      insertbackground=CHAT_FG, padx=8, pady=6,
+                      state="disabled")
+        bar = tk.Scrollbar(win, command=box.yview)
+        box.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        box.pack(side="left", fill="both", expand=True)
+        for tag, color in (("task", "#ffffff"), ("plan", "#9fb6c4"),
+                           ("scout", "#35d0ff"), ("context", "#8fd3e8"),
+                           ("pins", "#b388ff"), ("coder", "#4fc3f7"),
+                           ("checker", "#ffd166"), ("code", "#eaf6fc"),
+                           ("sys", "#6f8a99"), ("err", "#ff8a7a")):
+            box.tag_configure(tag, foreground=color)
+        win.withdraw()
+        self.term, self.term_win = box, win
+
+    def _clear_terminal(self, task=""):
+        """Empty the coding terminal and start a new log file."""
+        box = self.term
+        if box is None:
+            return
+        box.configure(state="normal")
+        box.delete("1.0", "end")
+        box.configure(state="disabled")
+        if task:
+            try:
+                with open(BASE / "coding_terminal.log", "w",
+                          encoding="utf-8") as fh:
+                    fh.write(time.strftime("%Y-%m-%d %H:%M") + "  "
+                             + task + "\n")
+            except OSError:
+                pass
+
+    def _term_add(self, agent, text):
+        """Add one agent line group to the coding terminal and its log."""
+        box = self.term
+        if box is None:
+            return
+        tags = ("task", "plan", "scout", "context", "pins", "coder",
+                "checker", "code", "sys", "err")
+        tag = agent if agent in tags else "sys"
+        labels = {"team": "TEAM", "task": "TEAM", "plan": "PLAN",
+                  "scout": "SCOUT", "context": "CONTEXT", "pins": "PINS",
+                  "coder": "CODER", "checker": "CHECKER", "code": "CODE"}
+        label = labels.get(agent, str(agent).upper())
+        lines = str(text).splitlines() or [""]
+        box.configure(state="normal")
+        for index, line in enumerate(lines):
+            if box.index("end-1c") != "1.0":
+                box.insert("end", "\n")
+            if agent == "code":
+                box.insert("end", line, "code")
+            else:
+                box.insert("end", ("[" + label + "] " if index == 0
+                                   else "         ") + line, tag)
+        box.configure(state="disabled")
+        box.see("end")
+        try:
+            with open(BASE / "coding_terminal.log", "a",
+                      encoding="utf-8") as fh:
+                for line in lines:
+                    fh.write(("[" + label + "] " if agent != "code" else "")
+                             + line + "\n")
+        except OSError:
+            pass
+
+    def _hide_terminal(self):
+        if self.term_win is not None:
+            self.term_win.withdraw()
+
+    def _show_terminal(self):
+        if self.term_win is not None:
+            self.term_win.deiconify()
+            self.term_win.lift()
+
+    def _toggle_terminal(self):
+        if self.term_win is None:
+            return
+        if self.term_win.state() == "withdrawn":
+            self._show_terminal()
+        else:
+            self._hide_terminal()
 
     # -- actions --------------------------------------------------------
     def toggle_mute(self):
@@ -1495,18 +1626,37 @@ class OrbApp:
 
     def _restart(self):
         bat = BASE / "Start Halsey.bat"
-        if not bat.is_file():
-            log_error("restart: Start Halsey.bat is missing")
-            self.q.put(("say", "The launcher is missing, so I will stay open."))
-            return
+        if bat.is_file():
+            cmd = ["cmd", "/c", "start", "", str(bat)]
+            flags = 0
+        else:
+            # No launcher (for example a copy in the project folder): start
+            # this same script again.
+            cmd = [sys.executable, str(BASE / "halsey_chat.py")]
+            flags = (getattr(subprocess, "DETACHED_PROCESS", 0)
+                     | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
         try:
-            subprocess.Popen(["cmd", "/c", "start", "", str(bat)],
-                             cwd=str(BASE), close_fds=True)
+            subprocess.Popen(cmd, cwd=str(BASE), close_fds=True,
+                             creationflags=flags)
         except OSError as exc:
             log_error("restart failed: " + str(exc))
             self.q.put(("say", "I cannot restart, so I will stay open."))
             return
         self.close()
+
+    def _reset_self(self):
+        """Clear the talk and the picked model, then start fresh."""
+        self.stop_speaking()
+        self.messages = [{"role": "system", "content": system_prompt(self.title)}]
+        CHOSEN_MODEL["name"] = ""
+        self.spoken = []
+        self.pending = None
+        self.confirming = False
+        self.armed = False
+        self._save_memory()
+        self._chat("Note", "Reset: talk cleared, restarting")
+        self.q.put(("say", "Resetting now. I will be back in a moment."))
+        self.q.put(("restart",))
 
     def _add_note(self, text):
         line = ("- " + time.strftime("%Y-%m-%d %H:%M") + "  "
@@ -1901,11 +2051,44 @@ class OrbApp:
                     self._speak(item[1], detail=detail)
                 elif kind == "console":
                     self._console(item[1], item[2])
+                elif kind == "terminal":
+                    self._term_add(item[1], item[2])
+                elif kind == "team_done":
+                    self.busy = False
+                    result = item[1]
+                    self.team_result = result
+                    answer = result.get("answer") or ""
+                    saved = self._save_code(answer) if answer else None
+                    self.messages.append({"role": "user",
+                                          "content": result.get("task", "")})
+                    if answer:
+                        self.messages.append({"role": "assistant",
+                                              "content": answer})
+                    if len(self.messages) > 5:
+                        self.messages = [self.messages[0]] + self.messages[-4:]
+                    self._save_memory()
+                    if answer:
+                        self._chat("Halsey", answer)
+                    errors = [c for c in (result.get("checks") or [])
+                              if c.lower().startswith("error")]
+                    spoken = "The ESP32 code is in"
+                    if saved:
+                        spoken += ", saved as " + saved
+                    spoken += "."
+                    if errors:
+                        spoken += (" The checker found %d problem%s."
+                                   % (len(errors), "" if len(errors) == 1
+                                      else "s"))
+                    if self.speaker.enabled:
+                        self._speak(spoken, chat=False)
+                    else:
+                        self.state = "idle"
+                        self._open_ears()
                 elif kind == "drop":
                     self._log_heard("  [dropped audio] " + self._state_text()
                                     + " reason=" + item[1][0])
                 elif kind == "restart":
-                    self.root.after(2500, self._restart)
+                    self.root.after(5000, self._restart)
                 elif kind == "action_done":
                     self.busy = False
                 elif kind == "done_empty":
@@ -1997,9 +2180,24 @@ class OrbApp:
         if PRESENT_ASK.search(text):
             self._speak(PRESENT)
             return
+        if SHOW_TERMINAL.match(text):
+            self._show_terminal()
+            self._speak("The coding terminal is open.")
+            return
+        if HIDE_TERMINAL.match(text):
+            self._hide_terminal()
+            self._speak("Coding terminal hidden.")
+            return
         if re.search(r"\b(?:update yourself|self[- ]?update|"
-                     r"check for updates?|any updates?)\b", text, re.I):
+                     r"check for updates?|any updates?|"
+                     r"update from (?:the )?card|"
+                     r"update (?:your|my) code(?!\s+to\b))\b", text, re.I):
             self._self_update()
+            return
+        if re.search(r"\b(?:reset yourself|self[- ]?reset|do a reset|"
+                     r"reset halsey|reboot yourself|restart yourself|"
+                     r"reset and restart|full reset)\b", text, re.I):
+            self._reset_self()
             return
         if MODEL_ASK.search(text) and not re.search(r"\bollama\b", text, re.I):
             self._say_models()
@@ -2080,6 +2278,10 @@ class OrbApp:
             self.confirming = True
             self.state = "listening"
             self._speak("Shall I " + self._describe_action(action) + "?")
+            return
+        task = esp32_team.wants(text)
+        if task:
+            self._start_team(task)
             return
         self.busy = True
         self.state = "thinking"
@@ -2345,6 +2547,43 @@ class OrbApp:
         self.q.put(("say", message))
         self.q.put(("action_done",))
 
+    # -- ESP32 coding team ----------------------------------------------
+    def _team_model(self):
+        """The model for the coder sub agent."""
+        if CHOSEN_MODEL["name"]:
+            return CHOSEN_MODEL["name"]
+        if has_model(code_model()):
+            return code_model()
+        return model_name()
+
+    def _start_team(self, task):
+        """Send an ESP32 coding order to the sub agents."""
+        self.busy = True
+        self.state = "thinking"
+        self._clear_terminal(task)
+        self._term_add("task", task)
+        self._show_terminal()
+        self._chat("Note", "ESP32 coding team started (see the coding terminal)")
+        threading.Thread(target=self._run_team, args=(task,),
+                         daemon=True).start()
+
+    def _run_team(self, task):
+        """Run the sub agents in the background and report to the terminal."""
+        model = self._team_model()
+
+        def emit(agent, text):
+            self.q.put(("terminal", agent, text))
+
+        try:
+            result = esp32_team.run(task, emit, chat_stream, model)
+        except Exception as exc:
+            log_error("esp32 team: " + traceback.format_exc())
+            emit("err", str(exc))
+            self.q.put(("say", "The coding team hit a problem: " + str(exc)))
+            self.q.put(("action_done",))
+            return
+        self.q.put(("team_done", result))
+
     def _freebuff(self, task):
         self.busy = True
         self.state = "thinking"
@@ -2393,9 +2632,14 @@ class OrbApp:
 
     def _run_self_code(self, task):
         """Ask the model for one exact change to her own code, then try it."""
-        name = "pc_actions.py" if re.search(
-            r"\b(?:screen|look|vision|news|freebuff|open|site|search|type|"
-            r"note|app)\b", task, re.I) else "halsey_chat.py"
+        if re.search(r"\b(?:sub[- ]?agents?|esp32 team|datasheets?|"
+                     r"coding team)\b", task, re.I):
+            name = "esp32_team.py"
+        elif re.search(r"\b(?:screen|look|vision|news|freebuff|open|site|"
+                       r"search|type|note|app)\b", task, re.I):
+            name = "pc_actions.py"
+        else:
+            name = "halsey_chat.py"
         path = BASE / name
         try:
             text = path.read_text(encoding="utf-8")
@@ -2732,6 +2976,13 @@ class OrbApp:
         self.stop_speaking()
         self.listener.stop()
         self.speaker.close()
+        if getattr(self, "term_win", None) is not None:
+            try:
+                self.term_win.destroy()
+            except tk.TclError:
+                pass
+            self.term_win = None
+            self.term = None
         if self.chat_win is not None:
             self.chat_win.destroy()
             self.chat_win = None
