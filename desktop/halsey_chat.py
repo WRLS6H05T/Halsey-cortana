@@ -1097,6 +1097,9 @@ class OrbApp:
                                        on_end=self._on_end,
                                        on_drop=self._on_drop_audio)
         self.level = 0.0
+        self._ears_ready = False
+        self._ears_began = 0.0
+        self._last_ear_error = ""
         self.title = None
         self.title_settled = False
         self.away = False
@@ -1171,8 +1174,7 @@ class OrbApp:
                 "Windows Settings is open. Turn on microphone access for "
                 "desktop apps, then start Halsey again.")
 
-        threading.Thread(target=self._start_ears, daemon=True).start()
-        threading.Thread(target=self._warm_models, daemon=True).start()
+        threading.Thread(target=self._boot, daemon=True).start()
         self._start_tablet_page()
         root.after(700, self._watch_window)
         root.after(4000, self._resume_research)
@@ -1541,11 +1543,11 @@ class OrbApp:
             return
         self.armed = True
         self.listener.min_level = 0.012
-        self._chat("Note", "Listening")
-        if self.state in ("idle", "speaking"):
+        if self.state != "listening":
+            self._chat("Note", "Listening")
+        if self.state in ("idle", "speaking", "error"):
             self.state = "listening"
         self._cancel_timer()
-        self.listen_timer = self.root.after(30000, self._listen_timeout)
 
     def _cancel_timer(self):
         if self.listen_timer is not None:
@@ -1561,10 +1563,10 @@ class OrbApp:
         self._open_ears()
 
     def _listen_timeout(self):
+        # Listening no longer stops on a timer. The owner wanted Halsey to
+        # keep listening after every reply. The mute button and the menu
+        # are the way to stop it.
         self.listen_timer = None
-        self.armed = False
-        if self.state == "listening":
-            self.state = "idle"
 
     def _disarm(self):
         self.armed = False
@@ -1775,11 +1777,8 @@ class OrbApp:
         self.q.put(("thinking",))
 
     def _warm_models(self):
-        """Load the voice model and the eye model side by side."""
+        """Load the quick answer model. The eye loads when the screen is read."""
         warm_model(chat_model())
-        eye = pc_actions.vision_model(base_url())
-        if eye:
-            warm_model(eye)
 
     def _say_models(self):
         """Name the models on the card and the job of each one."""
@@ -1816,12 +1815,28 @@ class OrbApp:
         self._speak("I use " + body
                     + ". Say use and a model name to pick another.")
 
+    def _boot(self):
+        """Open the ears first, then warm the quick model.
+
+        The card is slow. When Whisper and an Ollama model loaded at the
+        same time, the ears came up late and the first phrases were lost.
+        """
+        self._start_ears()
+        deadline = time.time() + 120
+        while (self.listener.alive() and not self.listener.is_ready
+               and time.time() < deadline):
+            time.sleep(0.2)
+        self._warm_models()
+
     def _start_ears(self):
+        self._ears_began = time.time()
         try:
             self.listener.start()
         except voice.VoiceError as exc:
+            text = " ".join(str(exc).split())
+            log_error("ears failed: " + text)
             print("Halsey: " + str(exc), file=sys.stderr)
-            self.q.put(("error",))
+            self.q.put(("ear_error", text))
 
     # -- memory ---------------------------------------------------------
     def _load_memory(self):
@@ -2017,6 +2032,16 @@ class OrbApp:
             # ears here too, or she stays deaf after her own reply.
             self.speaking = False
             self._open_ears()
+        ready = bool(getattr(self.listener, "is_ready", False))
+        if ready and not self._ears_ready:
+            self._ears_ready = True
+            self._last_ear_error = ""
+            log_error("ears ready in %.1fs"
+                      % (time.time() - self._ears_began))
+            if not (self.busy or self.speaking or self.listener.muted):
+                self._open_ears()
+        elif not ready:
+            self._ears_ready = False
         if self.ticks % 60 == 0 and not self.listener.alive():
             log_error("ears stopped; starting again")
             threading.Thread(target=self._start_ears, daemon=True).start()
@@ -2046,6 +2071,12 @@ class OrbApp:
                 elif kind == "error":
                     self.state = "error"
                     self._chat("Note", "The model server is not running")
+                elif kind == "ear_error":
+                    self.state = "error"
+                    if item[1] != self._last_ear_error:
+                        self._last_ear_error = item[1]
+                        self._chat("Note", "Hearing is not working: "
+                                   + item[1][:200])
                 elif kind == "say":
                     detail = item[2] if len(item) > 2 else item[1]
                     self._speak(item[1], detail=detail)

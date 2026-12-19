@@ -264,6 +264,7 @@ class Listener:
         self._stop_at = 0.0
         self.recording = False
         self.muted = False  # the owner turned the microphone off
+        self.is_ready = False  # the model is loaded and the mic is open
         self.model = None
         self._thread = None
         self._closing = False
@@ -278,6 +279,7 @@ class Listener:
             return
         self._closing = False
         self._error = None
+        self.is_ready = False
         self._ready.clear()
         self._thread = threading.Thread(target=self._run, daemon=True,
                                         name="forge-ears")
@@ -292,6 +294,7 @@ class Listener:
 
     def stop(self):
         self._closing = True
+        self.is_ready = False
         if self._thread is not None:
             self._thread.join(timeout=5)
             self._thread = None
@@ -333,6 +336,7 @@ class Listener:
         try:
             with sd.InputStream(samplerate=RATE, channels=1, dtype="float32",
                                 blocksize=block) as stream:
+                self.is_ready = True
                 off = False
                 while not self._closing:
                     if self.muted != off:
@@ -412,6 +416,7 @@ class Listener:
                             pass
                         self._transcribe(audio)
         except Exception as exc:
+            self.is_ready = False
             self._error = f"The microphone stopped: {exc}"
             if os.environ.get("HALSEY_DEBUG"):
                 print(f"Halsey ears: {exc}", file=sys.stderr)

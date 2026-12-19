@@ -79,6 +79,13 @@ She ignores her own voice. Voice input uses the same packages and Whisper
 model as Halsey (`faster-whisper`, `sounddevice`, `numpy`; set
 `HALSEY_WHISPER_DIR` to the folder that holds the model).
 
+Halsey loads her ears first, then warms the chat model. The ears take a few
+seconds from the card, so this keeps the microphone ready when she greets
+you. After every reply she keeps listening until you mute her with the top
+button or the right-click menu. Click the circle to stop her voice or to
+start listening again. `error.log` records `ears ready in ...s` when the
+microphone is open.
+
 Halsey and Cortana use the models on the card when the `models` folder is
 beside the app (for example `D:\ForgeOnCard\Halsey\models`):
 
