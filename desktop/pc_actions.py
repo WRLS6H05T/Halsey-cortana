@@ -347,6 +347,85 @@ def capture(path=None):
     return path
 
 
+def screen_text(timeout=30):
+    """Read the screen now: the window in front and the words on it.
+
+    Uses the OCR reader built into Windows (no packages, no cloud).
+    A read takes about one to two seconds. Raises ActionError when the
+    screen has no readable words, for example when the PC is locked.
+    """
+    if not available():
+        raise ActionError("This needs Windows.")
+    path = Path(tempfile.gettempdir()) / "halsey-ocr.png"
+    try:
+        out = _ps(_OCR_SCRIPT.replace("__SHOT__", _quote(str(path))),
+                  timeout=timeout)
+    except (ActionError, OSError, ValueError, UnicodeError) as exc:
+        raise ActionError("I cannot read the screen: " + str(exc)) from exc
+    finally:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    title = foreground_title()
+    if title and any(word in title.lower() for word in ("halsey", "cortana")):
+        title = ""
+    lines = []
+    for raw in out.splitlines():
+        line = " ".join(raw.split())
+        if len(line) < 2 or line == title or line in lines:
+            continue
+        lines.append(line)
+    words = "; ".join(lines)[:420].strip("; ")
+    if title and words:
+        return 'Window "%s": %s' % (title[:80], words)
+    if words:
+        return words
+    if title:
+        return 'Window "%s".' % title[:80]
+    raise ActionError("The screen is dark or has no readable words.")
+
+
+_OCR_SCRIPT = r"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
+$null = [Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime]
+$b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height)
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+$g.CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+$path = __SHOT__
+$bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+$g.Dispose(); $bmp.Dispose()
+$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+  $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
+  $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+function Await($Task, $Type) {
+  $net = $asTask.MakeGenericMethod($Type).Invoke($null, @($Task))
+  $net.Wait(-1) | Out-Null
+  $net.Result
+}
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($path)) ([Windows.Storage.StorageFile])
+$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$soft = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+if (-not $engine) {
+  $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new('en-US'))
+}
+if (-not $engine) { throw 'No OCR language on this PC.' }
+$result = Await ($engine.RecognizeAsync($soft)) ([Windows.Media.Ocr.OcrResult])
+$stream.Dispose()
+Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
+foreach ($line in $result.Lines) { Write-Output $line.Text }
+"""
+
+
 def model_names(base_url, timeout=10):
     """The model names the server has. Empty when it does not answer."""
     try:
@@ -377,6 +456,48 @@ def vision_model(base_url, names=None):
     return ""
 
 
+EYE_KEEP = "30m"       # keep the eye loaded between looks
+EYE_CTX = 4096         # same context in the warm and in every look
+
+
+def _eye_options(**extra):
+    """Options for the eye. The warm and every look must use the same ones,
+    or Ollama loads the vision model again (about two minutes from the card)."""
+    options = {
+        "temperature": 0.2,
+        "num_predict": 110,
+        "num_ctx": EYE_CTX,
+        "num_thread": max(4, os.cpu_count() or 4),
+    }
+    options.update(extra)
+    return options
+
+
+def warm_eye(base_url, timeout=300):
+    """Load the eye model now and keep it loaded. Returns its name or ""."""
+    eye = vision_model(base_url)
+    if not eye:
+        return ""
+    payload = {
+        "model": eye,
+        "prompt": "hi",
+        "stream": False,
+        "keep_alive": EYE_KEEP,
+        "options": _eye_options(num_predict=1),
+    }
+    req = urllib.request.Request(
+        base_url + "/api/generate",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            resp.read()
+    except (urllib.error.URLError, OSError):
+        return ""
+    return eye
+
+
 def look(base_url, prompt=None, timeout=300):
     """Screenshot, then ask the vision model what it sees."""
     eye = vision_model(base_url)
@@ -395,8 +516,8 @@ def look(base_url, prompt=None, timeout=300):
             "read the main words that you can see. Two short sentences."),
         "images": [image],
         "stream": False,
-        "keep_alive": "30m",
-        "options": {"temperature": 0.2, "num_predict": 120},
+        "keep_alive": EYE_KEEP,
+        "options": _eye_options(),
     }
     req = urllib.request.Request(
         base_url + "/api/generate",
@@ -459,10 +580,11 @@ def _browser_path():
              os.environ.get("LOCALAPPDATA") or "")
     names = (("Google", "Chrome", "Application", "chrome.exe"),
              ("Microsoft", "Edge", "Application", "msedge.exe"))
-    for root in roots:
-        if not root:
-            continue
-        for parts in names:
+    # Chrome first in every place, so Edge never wins over Chrome.
+    for parts in names:
+        for root in roots:
+            if not root:
+                continue
             path = Path(root).joinpath(*parts)
             if path.is_file():
                 return str(path)
@@ -1608,7 +1730,12 @@ def use_freebuff(task):
 
 
 def open_site(url):
-    """Open one web address in the default browser."""
+    """Open one web address in Chrome or Edge, else the default browser.
+
+    os.startfile used the default browser (Edge on this PC), while the owner
+    uses Chrome. Start the Chrome program with the address, so the window
+    really opens in the browser the owner knows.
+    """
     url = str(url or "").strip().rstrip(".!?")
     if not url:
         raise ActionError("There is no address to open.")
@@ -1616,6 +1743,20 @@ def open_site(url):
         url = "https://" + url
     if not re.match(r"^https?://[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(/\S*)?$", url):
         raise ActionError("That is not a web address.")
+    program = _browser_path()
+    if program:
+        try:
+            proc = subprocess.Popen([program, url],
+                                    stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL)
+        except OSError:
+            proc = None
+        if proc is not None:
+            # A new window stays open (None). A window handed to a browser
+            # that is already running makes this small program exit with 0.
+            time.sleep(0.8)
+            if proc.poll() in (None, 0):
+                return url
     try:
         os.startfile(url)
     except OSError as exc:

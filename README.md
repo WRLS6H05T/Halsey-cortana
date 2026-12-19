@@ -63,12 +63,22 @@ to hear the list. The newer models on the card are `qwen3.5:4b`,
 open installed Windows apps by name from the
 Start menu, for example `open Discord` or `open Spotify`. Halsey also
 switches to, minimises and closes open apps by name, for example
-`switch to Discord`, `minimise Chrome` or `close Discord`. Halsey asks
-before she closes an app. Both desktop apps can open a folder, file or
-link in an app, for example `open Downloads in File Explorer`, `open
-notes.txt in Notepad` or `open youtube.com in Chrome`. You can also say `open Chrome
+`switch to Discord`, `minimise Chrome` or `close Discord`. Both desktop
+apps can open a folder, file or link in an app, for example
+`open Downloads in File Explorer`, `open notes.txt in Notepad` or
+`open youtube.com in Chrome`. You can also say `open Chrome
 with youtube.com` or `open File Explorer at Downloads`. A folder name like
 `Downloads` works, and so does a full Windows path.
+
+Halsey does a PC order at once, with no "Shall I ...?" question first.
+`open youtube` or `open the internet` opens the site in Chrome (or Edge
+when Chrome is not there, then the default browser). Halsey also reads
+the screen about every four seconds while she is idle. She uses the OCR
+reader built into Windows to read the window in front and the words on
+it, and that note goes with every question. So `look at the screen`,
+`what is on my screen` and questions about what you pulled up work at
+any time. Set `HALSEY_SCREEN_EVERY` to change the number of seconds. A
+locked or dark screen has no readable words, and Halsey says so.
 
 Cortana on the PC also listens through the microphone, like Halsey. The
 microphone starts with the window. Speak while it is open, or type in the

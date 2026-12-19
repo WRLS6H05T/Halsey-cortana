@@ -121,6 +121,8 @@ SYSTEM = """You are Halsey, a calm voice assistant in this room.
   and close app windows, type, press keys, click the named buttons on the
   screen, scroll, research a topic in the background, take notes and write
   code. Never say you cannot.
+- A note about what is on the owner's screen may come with the question.
+  Use it to answer about what the owner sees or asks about the screen.
 - For light security you only look: Defender, the firewall and open doors
   of this PC, the red flags of a link, and the certificate of a site. You
   change nothing and you try nothing against another system.
@@ -139,12 +141,41 @@ SAY_PREFIX = (r"^(?:halsey[,\s]+)?(?:(?:can|could|would|will)\s+you\s+)?"
               r"(?:please\s+)?")
 
 # Spoken words for the web browser when no browser name is given.
-BROWSER_WORDS = ("browser", "web browser", "default browser")
+BROWSER_WORDS = ("browser", "web browser", "default browser", "my browser",
+                 "google browser", "chrome", "google chrome", "internet",
+                 "the internet", "web", "the web")
 
 
 def _is_app_name(name):
     low = " ".join(str(name or "").lower().split()).strip(" .!?")
     return low in BROWSER_WORDS or pc_actions.has_app(name)
+
+
+# Filler words at the start of a spoken order: "Okay, go ahead and open ...".
+LEAD_WORDS = re.compile(
+    r"^(?:(?:ok(?:ay)?|alright|all\s+right|so|well|now|and|then|also|just|"
+    r"please|halsey|hey|yes|yeah|go\s+ahead(?:\s+and)?|"
+    r"i\s+need\s+you\s+to|i\s+want\s+you\s+to|"
+    r"i'?d\s+like\s+(?:you\s+to|to)|i\s+would\s+like\s+(?:you\s+to|to)|"
+    r"(?:can|could|would|will)\s+you(?:\s+please)?)"
+    r"(?:[\s,]+|$))+", re.I)
+
+
+def _tidy_command(text):
+    """Drop filler words at the start of a spoken order."""
+    text = " ".join(str(text or "").strip().split())
+    return LEAD_WORDS.sub("", text, count=1).strip()
+
+
+def _site_name(text):
+    """A web address from spoken words, or empty for words that are not one."""
+    clean = str(text or "").strip(" .!?\"'").lower()
+    clean = re.sub(r"^(?:https?://)?(?:www\.)?", "", clean)
+    if re.match(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/\S*)?$", clean):
+        return clean
+    if re.match(r"^[a-z0-9-]+$", clean):
+        return clean + ".com"
+    return ""
 
 
 def _split_app_target(left, right, word):
@@ -594,6 +625,10 @@ SCREEN_PHRASES = (
     "can you see my display", "describe my screen", "describe the screen",
     "what do you see", "what can you see", "what am i looking at",
     "what is this on screen", "what's this on screen")
+
+# How often the screen reader takes a fresh look while Halsey is idle.
+SCREEN_EVERY = float(os.environ.get("HALSEY_SCREEN_EVERY", "4"))
+SCREEN_FRESH = 120.0   # a screen note older than this is not used
 
 YES_WORDS = {"yes", "yeah", "yep", "sure", "ok", "okay", "do it",
              "go ahead", "please do", "affirmative"}
@@ -1149,6 +1184,10 @@ class OrbApp:
         self.stopped_ask = -1
         self.end_at = 0.0
         self.last_spoken = ""
+        self.screen_note = ""
+        self.screen_at = 0.0
+        self._screen_error = ""
+        self._alive = True
         self.page_server = None
         self.state = "idle"
         self.messages = [{"role": "system", "content": system_prompt()}]
@@ -1810,6 +1849,42 @@ class OrbApp:
         """Load the quick answer model and read the system prompt once."""
         warm_model(chat_model(), system=system_prompt(self.title))
 
+    def _screen_loop(self):
+        """Keep a fresh view of the screen while Halsey is idle.
+
+        Windows OCR reads the words on the screen and the window in front
+        in about a second. The newest note goes with every question, so
+        Halsey can always answer about what is on the screen.
+        """
+        time.sleep(2.0)
+        while self._alive:
+            if self.busy or self.speaking:
+                time.sleep(0.5)
+                continue
+            started = time.time()
+            try:
+                note = pc_actions.screen_text()
+                self.screen_note = " ".join(note.split())[:420]
+                self.screen_at = time.time()
+                self._screen_error = ""
+            except Exception as exc:
+                text = " ".join(str(exc).split())
+                if text != self._screen_error:
+                    self._screen_error = text
+                    log_error("screen: " + text)
+            wait = SCREEN_EVERY - (time.time() - started)
+            while wait > 0 and self._alive:
+                time.sleep(min(0.5, wait))
+                wait -= 0.5
+
+    def _screen_context(self):
+        """The last screen note and its age, or empty when it is too old."""
+        note = self.screen_note
+        age = time.time() - self.screen_at if self.screen_at else 0.0
+        if not note or age > SCREEN_FRESH:
+            return "", 0
+        return note, int(max(0.0, age))
+
     def _say_models(self):
         """Name the models on the card and the job of each one."""
         names = installed_models()
@@ -1846,12 +1921,14 @@ class OrbApp:
                     + ". Say use and a model name to pick another.")
 
     def _boot(self):
-        """Warm the quick model and open the ears at the same time.
+        """Warm the quick model, start the screen reader and open the ears.
 
         The ears use base.en, which loads in a few seconds, so the card can
         also load the chat model at once. The first reply is then fast.
+        The screen reader keeps a fresh view of the screen ready.
         """
         threading.Thread(target=self._warm_models, daemon=True).start()
+        threading.Thread(target=self._screen_loop, daemon=True).start()
         self._start_ears()
 
     def _start_ears(self):
@@ -1990,6 +2067,27 @@ class OrbApp:
             self.messages = [self.messages[0]] + self.messages[-4:]
         model, cap, keep = pick_model(text)
         msgs = list(self.messages)
+        wants_screen = any(phrase in text.lower() for phrase in SCREEN_PHRASES)
+        screen_note, screen_age = self._screen_context()
+        if not screen_note and wants_screen:
+            # The watcher has not read the screen yet. Read it now.
+            try:
+                screen_note = " ".join(pc_actions.screen_text().split())[:420]
+                self.screen_note = screen_note
+                self.screen_at = time.time()
+                screen_age = 0
+            except Exception:
+                screen_note, screen_age = "", 0
+        if not screen_note and wants_screen:
+            self.messages.pop()
+            self.q.put(("say", "I cannot see the screen right now. "
+                               "Check that the display is on and not locked."))
+            self.q.put(("action_done",))
+            return
+        if screen_note:
+            msgs.insert(1, {"role": "system", "content":
+                            "The owner's screen %d seconds ago: %s"
+                            % (screen_age, screen_note)})
         web_context, web_source = web_lookup(text)
         if web_context:
             msgs.insert(1, {"role": "system", "content": web_context})
@@ -2320,7 +2418,9 @@ class OrbApp:
         if any(phrase in text.lower() for phrase in SCREEN_PHRASES):
             self.busy = True
             self.state = "thinking"
-            threading.Thread(target=self._look, daemon=True).start()
+            self.ask_id += 1
+            threading.Thread(target=self._ask, args=(text, self.ask_id),
+                             daemon=True).start()
             return
         kind, value = security_kind(text)
         if kind:
@@ -2331,10 +2431,8 @@ class OrbApp:
             if action[0] == "no_window":
                 self._speak("I do not see a window named " + action[1] + ".")
                 return
-            self.pending = action
-            self.confirming = True
-            self.state = "listening"
-            self._speak("Shall I " + self._describe_action(action) + "?")
+            # No permission question: do the order at once.
+            self._do_action(action)
             return
         task = esp32_team.wants(text)
         if task:
@@ -2349,6 +2447,9 @@ class OrbApp:
     # -- screen and control ---------------------------------------------
     def _control_intent(self, text):
         """Read a direct PC command. Returns (kind, value) or None."""
+        text = _tidy_command(text)
+        if not text:
+            return None
         if re.search(r"\bupdate\b.*\b(?:signal ?intel ?go|sigint|the app|"
                      r"my app)\b", text, re.I):
             return ("app_update", None)
@@ -2461,10 +2562,40 @@ class OrbApp:
             query = found.group(1).strip().rstrip(".!?")
             if query:
                 return ("search", query)
+        # "Open the internet", "pull up the web", "open my browser".
+        found = re.match(
+            r"^(?:open|open\s+up|launch|start|go\s+to|pull\s+up|bring\s+up|"
+            r"get\s+on|show\s+me|show)\s+(?:the\s+|my\s+)?(?:internet|web|"
+            r"online|world\s+wide\s+web|(?:web\s+|default\s+|google\s+)?"
+            r"browser)[.!?]?$", text, re.I)
+        if found:
+            if pc_actions.has_app("chrome"):
+                return ("open", "chrome")
+            return ("site", "google.com")
+        # "Open Google Chrome and go to YouTube".
+        found = re.match(
+            r"^(?:open|open\s+up|launch|start)\s+(.+?)\s+and\s+(?:then\s+)?"
+            r"(?:go\s+to|open|open\s+up|navigate\s+to|pull\s+up|visit)\s+"
+            r"(.+?)[.!?]?$", text, re.I | re.S)
+        if found and _is_app_name(found.group(1)):
+            site = _site_name(found.group(2))
+            if site:
+                return ("site", site)
+        # "Open YouTube through Google", "open google via Chrome".
+        found = re.match(
+            r"^(?:open|open\s+up|launch|start|go\s+to|pull\s+up|bring\s+up|"
+            r"navigate\s+to|show\s+me|show)\s+(.+?)\s+(?:through|via)\s+"
+            r"(?:google(?:\s+chrome)?|chrome|the\s+internet|the\s+web|"
+            r"the\s+browser|my\s+browser)[.!?]?$", text, re.I | re.S)
+        if found:
+            site = _site_name(found.group(1))
+            if site:
+                return ("site", site)
         # Open something in an app: "open Downloads in File Explorer",
         # "open Chrome with youtube.com", "open notes.txt with Notepad".
         found = re.match(
-            SAY_PREFIX + r"(?:open|open up|launch|start)\s+(.+?)\s+"
+            SAY_PREFIX + r"(?:open|open\s+up|launch|start|pull\s+up|"
+            r"bring\s+up|go\s+to)\s+(.+?)\s+"
             r"(in|with|using|at)\s+(.+?)[.!?]?$", text, re.I | re.S)
         if found:
             app, target = _split_app_target(found.group(1), found.group(3),
@@ -2483,17 +2614,20 @@ class OrbApp:
             return ("open_item", found.group(1).strip(" .!?\"'"))
         # One bare word: a PC app if we have it, else a .com site.
         found = re.match(
-            SAY_PREFIX + r"(?:open|open up|launch|go to|pull up|bring up|"
-            r"show me|show)\s+(?:the\s+)?(?:website\s+|site\s+|page\s+)?"
-            r"([A-Za-z0-9-]+)[.!?]?$", text, re.I)
+            SAY_PREFIX + r"(?:open|open\s+up|launch|start|go\s+to|pull\s+up|"
+            r"bring\s+up|navigate\s+to|take\s+me\s+to|bring\s+me\s+to|"
+            r"show\s+me|show|visit|load|get\s+to|go\s+on)\s+(?:the\s+)?"
+            r"(?:website\s+|site\s+|page\s+)?([A-Za-z0-9-]+)[.!?]?$",
+            text, re.I)
         if found:
             name = found.group(1).lower()
             if pc_actions.has_app(name):
                 return ("open", name)
             return ("site", name + ".com")
         found = re.match(
-            SAY_PREFIX + r"(?:open|open up|launch|go to|pull up|bring up|"
-            r"show me|show)\s+(?:the\s+)?(?:website\s+|site\s+|page\s+)?"
+            SAY_PREFIX + r"(?:open|open\s+up|launch|start|go\s+to|pull\s+up|"
+            r"bring\s+up|navigate\s+to|take\s+me\s+to|visit|load|get\s+to|"
+            r"show\s+me|show)\s+(?:the\s+)?(?:website\s+|site\s+|page\s+)?"
             r"((?:https?://)?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?:/\S*)?)"
             r"[.!?]?$", text, re.I)
         if found:
@@ -3010,15 +3144,8 @@ class OrbApp:
                     "Latest headlines:\n- " + "\n- ".join(lines)))
         self.q.put(("action_done",))
 
-    def _look(self):
-        try:
-            seen = pc_actions.look(base_url())
-        except pc_actions.ActionError as exc:
-            seen = str(exc)
-        self.q.put(("say", seen))
-        self.q.put(("action_done",))
-
     def close(self):
+        self._alive = False
         if isinstance(sys.stdout, _Tee):
             sys.stdout = self._out
         if isinstance(sys.stderr, _Tee):
