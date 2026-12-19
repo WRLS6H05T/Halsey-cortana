@@ -15,8 +15,9 @@ Settings in .env:
     FORGE_VOICE_RATE=2
 
 Optional models on the card (used when present):
-    HALSEY_WHISPER_MODEL=large-v3-turbo   the Whisper model for hearing
-    HALSEY_KOKORO_VOICE=bf_emma           the Kokoro voice for speaking
+    HALSEY_WHISPER_MODEL=small.en   the Whisper model for hearing
+                                    (default: base.en, the fastest)
+    HALSEY_KOKORO_VOICE=bf_emma     the Kokoro voice for speaking
 """
 
 from __future__ import annotations
@@ -186,7 +187,9 @@ def open_mic_settings():
 RATE = 16000
 HERE = Path(__file__).resolve().parent
 MODEL_DIR = Path(os.environ.get("HALSEY_WHISPER_DIR") or (HERE / "models"))
-DEFAULT_WHISPER = "large-v3-turbo"
+# base.en hears one phrase in about one second. small.en and large-v3-turbo
+# are slower and more accurate. Set HALSEY_WHISPER_MODEL to pick one.
+DEFAULT_WHISPER = "base.en"
 # Hugging Face cache folders for the models that live on the card.
 WHISPER_CACHES = {
     "large-v3-turbo": ("models--mobiuslabsgmbh--faster-whisper-large-v3-turbo",
@@ -219,11 +222,12 @@ def whisper_source():
     """The model folder when it is here; else the name to load or fetch."""
     if os.environ.get("HALSEY_WHISPER_MODEL", "").strip():
         return _local_whisper(WHISPER_MODEL) or WHISPER_MODEL
-    found = _local_whisper(DEFAULT_WHISPER)
-    if found:
-        return found
-    # No large-v3-turbo here: use base.en, from the card if it is there.
-    return _local_whisper("base.en") or "base.en"
+    # Fast first. A slow model makes the owner wait after every phrase.
+    for name in ("base.en", "small.en", "large-v3-turbo"):
+        found = _local_whisper(name)
+        if found:
+            return found
+    return "base.en"
 
 
 def _whisper_model():

@@ -879,11 +879,41 @@ def pick_model(text):
     return chat_model(), 62, "30m"
 
 
-def warm_model(name, minutes="30m"):
-    """Load a model now and keep it in memory."""
-    payload = {"model": name, "keep_alive": minutes}
+def warm_model(name, minutes="30m", system=None):
+    """Load a model now and keep it in memory.
+
+    When system is given, also read the system prompt once, so the first
+    answer does not wait while the model reads the rules. Use the same
+    options as chat_stream: Ollama loads the model again when the context
+    size changes, so a warm without them did not help.
+    """
+    options = {
+        "num_thread": max(4, (os.cpu_count() or 4)),
+        "num_ctx": 2048,
+    }
+    if system:
+        path = "/api/chat"
+        payload = {
+            "model": name,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": "hi"},
+            ],
+            "stream": False,
+            "keep_alive": minutes,
+            "think": False,
+            "options": dict(options, temperature=0, num_predict=1),
+        }
+    else:
+        path = "/api/generate"
+        payload = {
+            "model": name,
+            "keep_alive": minutes,
+            "think": False,
+            "options": options,
+        }
     req = urllib.request.Request(
-        base_url() + "/api/generate",
+        base_url() + path,
         data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST")
@@ -1777,8 +1807,8 @@ class OrbApp:
         self.q.put(("thinking",))
 
     def _warm_models(self):
-        """Load the quick answer model. The eye loads when the screen is read."""
-        warm_model(chat_model())
+        """Load the quick answer model and read the system prompt once."""
+        warm_model(chat_model(), system=system_prompt(self.title))
 
     def _say_models(self):
         """Name the models on the card and the job of each one."""
@@ -1816,17 +1846,13 @@ class OrbApp:
                     + ". Say use and a model name to pick another.")
 
     def _boot(self):
-        """Open the ears first, then warm the quick model.
+        """Warm the quick model and open the ears at the same time.
 
-        The card is slow. When Whisper and an Ollama model loaded at the
-        same time, the ears came up late and the first phrases were lost.
+        The ears use base.en, which loads in a few seconds, so the card can
+        also load the chat model at once. The first reply is then fast.
         """
+        threading.Thread(target=self._warm_models, daemon=True).start()
         self._start_ears()
-        deadline = time.time() + 120
-        while (self.listener.alive() and not self.listener.is_ready
-               and time.time() < deadline):
-            time.sleep(0.2)
-        self._warm_models()
 
     def _start_ears(self):
         self._ears_began = time.time()
