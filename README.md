@@ -99,8 +99,9 @@ folder and `HALSEY_KOKORO_VOICE` for another voice (default `bf_emma`,
 British English).
 - Memory: `nomic-embed-text` in Ollama finds old notes by meaning.
 
-If the Whisper turbo model is not there, they use `base.en`. If the Kokoro
-files or package are not there, they speak with the Windows voice.
+If `base.en` is not there, they try `small.en`, then `large-v3-turbo`. If
+the Kokoro files or package are not there, they speak with the Windows
+voice.
 
 Both desktop apps start the tablet page by themselves on port 8756. You do
 not need to start a second program. The page listens on all network cards,
