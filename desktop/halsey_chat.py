@@ -17,7 +17,6 @@ Settings (optional):
     HALSEY_CODE_MODEL=qwen2.5-coder:7b     code in an answer
     HALSEY_DEEP_MODEL=qwen2.5:7b-instruct   hard questions
     HALSEY_EMBED_MODEL=nomic-embed-text     finds old notes
-    HALSEY_VISION_MODEL=qwen2.5vl:3b        the eye on the screen
     HALSEY_URL=http://127.0.0.1:11434
     HALSEY_TIMEOUT=900
 
@@ -210,7 +209,6 @@ PRESENT_ASK = re.compile(
     r"\b(?:are you there|you there|are you around|are you awake)\b", re.I)
 
 # Coming back after this long gets a dry welcome.
-GAP_LINE = "Took you long enough."
 GAP_SECONDS = 6 * 3600
 
 
@@ -629,9 +627,6 @@ SCREEN_PHRASES = (
 # How often the screen reader takes a fresh look while Halsey is idle.
 SCREEN_EVERY = float(os.environ.get("HALSEY_SCREEN_EVERY", "4"))
 SCREEN_FRESH = 120.0   # a screen note older than this is not used
-
-YES_WORDS = {"yes", "yeah", "yep", "sure", "ok", "okay", "do it",
-             "go ahead", "please do", "affirmative"}
 
 # Orders for the coding terminal. "open terminal" alone still opens the
 # Windows terminal app.
@@ -1169,13 +1164,9 @@ class OrbApp:
         self.title_settled = False
         self.away = False
         self.armed = False
-        self.listen_timer = None
-        self.pending = None
-        self.confirming = False
         self.last_window = None
         self.spoken = []
         self.awaiting_title = False
-        self.title_tries = 0
         self.title_timer = None
         self.busy = False
         self.speaking = False
@@ -1222,7 +1213,6 @@ class OrbApp:
         self.chat_win = None
         self.term = None
         self.term_win = None
-        self.team_result = None
         self._make_chat()
         self._make_terminal()
 
@@ -1616,12 +1606,6 @@ class OrbApp:
             self._chat("Note", "Listening")
         if self.state in ("idle", "speaking", "error"):
             self.state = "listening"
-        self._cancel_timer()
-
-    def _cancel_timer(self):
-        if self.listen_timer is not None:
-            self.root.after_cancel(self.listen_timer)
-            self.listen_timer = None
 
     def _arm(self):
         """The owner clicked the circle. Take the next phrase."""
@@ -1631,15 +1615,10 @@ class OrbApp:
             self.stop_speaking()
         self._open_ears()
 
-    def _listen_timeout(self):
-        # Listening no longer stops on a timer. The owner wanted Halsey to
-        # keep listening after every reply. The mute button and the menu
-        # are the way to stop it.
-        self.listen_timer = None
-
     def _disarm(self):
+        # Listening has no timer now. The mute button and this menu item
+        # are the way to stop it.
         self.armed = False
-        self._cancel_timer()
         if self.state == "listening":
             self.state = "idle"
 
@@ -1721,8 +1700,6 @@ class OrbApp:
         self.messages = [{"role": "system", "content": system_prompt(self.title)}]
         CHOSEN_MODEL["name"] = ""
         self.spoken = []
-        self.pending = None
-        self.confirming = False
         self.armed = False
         self._save_memory()
         self._chat("Note", "Reset: talk cleared, restarting")
@@ -1846,7 +1823,8 @@ class OrbApp:
         self.q.put(("thinking",))
 
     def _warm_models(self):
-        """Load the quick answer model and read the system prompt once."""
+        """Load the quick model, list the apps and read the system prompt."""
+        pc_actions.warm_apps()
         warm_model(chat_model(), system=system_prompt(self.title))
 
     def _screen_loop(self):
@@ -1908,8 +1886,6 @@ class OrbApp:
             roles.append("the big one for hard questions")
         if have(embed_model()):
             roles.append("the finder for my notes")
-        if pc_actions.vision_model(base_url(), names):
-            roles.append("the eye for my screen")
         if not roles:
             self._speak("My models are not on the card.")
             return
@@ -1990,7 +1966,6 @@ class OrbApp:
         if self.title_settled:
             return
         self.awaiting_title = True
-        self.title_tries = 0
         self.state = "listening"
         self._speak(TITLE_QUESTION)
         self._arm_title_timer()
@@ -2211,7 +2186,6 @@ class OrbApp:
                 elif kind == "team_done":
                     self.busy = False
                     result = item[1]
-                    self.team_result = result
                     answer = result.get("answer") or ""
                     saved = self._save_code(answer) if answer else None
                     self.messages.append({"role": "user",
@@ -2296,8 +2270,7 @@ class OrbApp:
         if self.busy:
             self._log_drop("busy", text)
             return
-        if not (self.awaiting_title or self.armed or self.confirming
-                or self.speaking):
+        if not (self.awaiting_title or self.armed or self.speaking):
             self._log_drop("no turn: not armed", text)
             return
         if self._is_echo(text):
@@ -2311,18 +2284,7 @@ class OrbApp:
             "  [accepted] armed=%d gate=%.3f | %s"
             % (int(self.armed), self.listener.min_level, text[:90]))
         self.requests += 1
-        if self.confirming:
-            self.confirming = False
-            action, self.pending = self.pending, None
-            if text.lower().strip(".!?") in YES_WORDS and action:
-                self._do_action(action)
-            else:
-                self._speak("Cancelled.")
-            return
         self.armed = False
-        if self.listen_timer is not None:
-            self.root.after_cancel(self.listen_timer)
-            self.listen_timer = None
         if self.awaiting_title:
             self.listener.min_level = 0.012
             title = title_from(text)
@@ -2637,46 +2599,6 @@ class OrbApp:
         if found:
             return ("open", found.group(1).strip().lower().rstrip(".!?"))
         return None
-
-    @staticmethod
-    def _describe_action(action):
-        kind, value = action
-        if kind == "type_in":
-            shown = value[0] if len(value[0]) <= 40 else value[0][:40] + "..."
-            return f'type "{shown}" in {value[1]}'
-        if kind == "press_in":
-            return f"press {value[0]} in {value[1]}"
-        if kind == "app_update":
-            return "update Signal IntelGo"
-        if kind == "click_control":
-            how = ("right-click" if value[2] == "right"
-                   else "double-click" if value[3] == 2 else "click")
-            where = f" in {value[1]}" if value[1] else ""
-            return f'{how} "{value[0]}"{where}'
-        if kind == "scroll":
-            return ("scroll down " if value > 0 else "scroll up ") + str(abs(value))
-        if kind == "type":
-            shown = value if len(value) <= 40 else value[:40] + "..."
-            return f'type "{shown}"'
-        if kind == "press":
-            return f"press {value}"
-        if kind == "switch":
-            return f"switch to {value}"
-        if kind == "minimise":
-            return f"minimise {value}"
-        if kind == "close":
-            return f"close {value}"
-        if kind == "open_item":
-            return f"open {value}"
-        if kind == "open_with":
-            return f"open {value[1]} in {value[0]}"
-        if kind == "open":
-            return f"open {value}"
-        if kind == "site":
-            return f"open {value} in the browser"
-        if kind == "search":
-            return f'search the web for "{value}"'
-        return f"click at {value[0]}, {value[1]}"
 
     def _do_action(self, action):
         self.busy = True
@@ -3211,7 +3133,6 @@ def check():
     print("  up")
     roles = (("talk", chat_model()), ("code", code_model()),
              ("think", deep_model()), ("notes", embed_model()),
-             ("eye", pc_actions.vision_model(base_url(), names)),
              ("edit", model_name()))
     missing = []
     for role, name in roles:

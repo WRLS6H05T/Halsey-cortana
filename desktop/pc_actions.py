@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Screen and PC control for Halsey. Windows only, no packages.
 
-    look()          take a screenshot and ask the vision model about it
+    screen_text()   read the window in front and the words on the screen
     open_app(name)  start a known program
     switch_app(name)   bring an open app window to the front
     minimise_app(name) minimise an open app window
@@ -25,16 +25,17 @@ Every action is a direct request from the owner. Nothing runs on its own.
 
 from __future__ import annotations
 
-import base64
 import html
 import json
 import os
+import queue
 import re
 import shutil
 import socket
 import ssl
 import subprocess
 import tempfile
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -50,8 +51,6 @@ BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
               "AppleWebKit/537.36 (KHTML, like Gecko) "
               "Chrome/124.0.0.0 Safari/537.36")
 
-VISION_CHOICES = ("qwen2.5vl:3b", "moondream")  # best eye first
-VISION_MODEL = os.environ.get("HALSEY_VISION_MODEL", "")  # owner's pick
 FREEBUFF = (Path(os.environ.get("LOCALAPPDATA", "")) / "Programs"
             / "@codebufffreebuff-desktop" / "Freebuff.exe")
 
@@ -326,52 +325,26 @@ def foreground_title():
 
 
 # -- screen -------------------------------------------------------------
-def capture(path=None):
-    """Save a picture of the main screen and return the path."""
-    path = Path(path or (Path(tempfile.gettempdir()) /
-                         "halsey-screen.png"))
-    script = (
-        "Add-Type -AssemblyName System.Drawing\n"
-        "Add-Type -AssemblyName System.Windows.Forms\n"
-        "$b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds\n"
-        "$bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height)\n"
-        "$g = [System.Drawing.Graphics]::FromImage($bmp)\n"
-        "$g.CopyFromScreen(0, 0, 0, 0, $bmp.Size)\n"
-        f"$bmp.Save({_quote(path)}, [System.Drawing.Imaging.ImageFormat]::Png)\n"
-        "$g.Dispose(); $bmp.Dispose()\n"
-        "Write-Output 'ok'\n"
-    )
-    _ps(script, timeout=30)
-    if not path.is_file():
-        raise ActionError("The screenshot was not saved.")
-    return path
-
-
 def screen_text(timeout=30):
     """Read the screen now: the window in front and the words on it.
 
-    Uses the OCR reader built into Windows (no packages, no cloud).
-    A read takes about one to two seconds. Raises ActionError when the
-    screen has no readable words, for example when the PC is locked.
+    Uses the OCR reader built into Windows (no packages, no cloud). One
+    reader stays open in the background, so a read takes about a second.
+    Raises ActionError when the screen has no readable words, for example
+    when the PC is locked.
     """
     if not available():
         raise ActionError("This needs Windows.")
-    path = Path(tempfile.gettempdir()) / "halsey-ocr.png"
-    try:
-        out = _ps(_OCR_SCRIPT.replace("__SHOT__", _quote(str(path))),
-                  timeout=timeout)
-    except (ActionError, OSError, ValueError, UnicodeError) as exc:
-        raise ActionError("I cannot read the screen: " + str(exc)) from exc
-    finally:
+    with _READER["lock"]:
         try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            pass
+            out_lines = _reader_read(timeout)
+        except ActionError as exc:
+            raise ActionError("I cannot read the screen: " + str(exc)) from exc
     title = foreground_title()
     if title and any(word in title.lower() for word in ("halsey", "cortana")):
         title = ""
     lines = []
-    for raw in out.splitlines():
+    for raw in out_lines:
         line = " ".join(raw.split())
         if len(line) < 2 or line == title or line in lines:
             continue
@@ -386,7 +359,10 @@ def screen_text(timeout=30):
     raise ActionError("The screen is dark or has no readable words.")
 
 
-_OCR_SCRIPT = r"""
+# One hidden PowerShell reader stays open. Starting PowerShell takes about
+# one second; keeping it open makes each screen read much cheaper.
+_READER_SCRIPT = r"""
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
@@ -395,13 +371,6 @@ $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntim
 $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
 $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
 $null = [Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime]
-$b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-$bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height)
-$g = [System.Drawing.Graphics]::FromImage($bmp)
-$g.CopyFromScreen(0, 0, 0, 0, $bmp.Size)
-$path = __SHOT__
-$bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
-$g.Dispose(); $bmp.Dispose()
 $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
   $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
   $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
@@ -410,31 +379,141 @@ function Await($Task, $Type) {
   $net.Wait(-1) | Out-Null
   $net.Result
 }
-$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($path)) ([Windows.Storage.StorageFile])
-$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
-$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-$soft = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
 $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
 if (-not $engine) {
   $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new('en-US'))
 }
-if (-not $engine) { throw 'No OCR language on this PC.' }
-$result = Await ($engine.RecognizeAsync($soft)) ([Windows.Media.Ocr.OcrResult])
-$stream.Dispose()
-Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
-foreach ($line in $result.Lines) { Write-Output $line.Text }
+$path = Join-Path $env:TEMP 'halsey-ocr.png'
+while ($true) {
+  $cmd = [Console]::In.ReadLine()
+  if ($null -eq $cmd -or $cmd -eq 'quit') { break }
+  try {
+    if (-not $engine) { throw 'No OCR language on this PC.' }
+    $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+    $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+    $g.Dispose(); $bmp.Dispose()
+    $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($path)) ([Windows.Storage.StorageFile])
+    $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+    $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+    $soft = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+    $result = Await ($engine.RecognizeAsync($soft)) ([Windows.Media.Ocr.OcrResult])
+    $stream.Dispose()
+    foreach ($line in $result.Lines) { [Console]::Out.WriteLine([string]$line.Text) }
+  } catch {
+    $msg = $_.Exception.Message -replace "[\r\n]+", " "
+    [Console]::Out.WriteLine("@@ERROR@@ " + $msg)
+  }
+  [Console]::Out.WriteLine("@@END@@")
+  [Console]::Out.Flush()
+}
 """
 
+_READER = {"lock": threading.Lock(), "proc": None, "lines": None,
+           "script": None}
 
-def model_names(base_url, timeout=10):
-    """The model names the server has. Empty when it does not answer."""
+
+def _reader_script():
+    """Path of the small PowerShell reader file, written once."""
+    path = _READER["script"]
+    if path is None or not Path(path).is_file():
+        path = Path(tempfile.gettempdir()) / "halsey-ocr-reader.ps1"
+        path.write_text(_READER_SCRIPT, encoding="utf-8")
+        _READER["script"] = str(path)
+    return str(path)
+
+
+def _reader_stop():
+    """Stop the reader process, if one is open."""
+    proc = _READER["proc"]
+    _READER["proc"] = None
+    _READER["lines"] = None
+    if proc is None:
+        return
     try:
-        with urllib.request.urlopen(base_url + "/api/tags",
-                                    timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8", "replace"))
-    except (urllib.error.URLError, ValueError):
-        return []
-    return [m.get("name", "") for m in data.get("models", [])]
+        if proc.stdin:
+            proc.stdin.write("quit\n")
+            proc.stdin.flush()
+            proc.stdin.close()
+    except (OSError, ValueError):
+        pass
+    try:
+        proc.wait(timeout=2)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def _reader_start():
+    """Start one hidden PowerShell reader. It stays open for later reads."""
+    _reader_stop()
+    script = _reader_script()
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.Popen(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+         "-File", script],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+        errors="replace", bufsize=1, creationflags=flags)
+    box = queue.Queue()
+    _READER["lines"] = box
+
+    def pump():
+        try:
+            for line in proc.stdout:
+                box.put(line.rstrip("\r\n"))
+        except (OSError, ValueError):
+            pass
+        box.put(None)
+
+    threading.Thread(target=pump, daemon=True).start()
+    _READER["proc"] = proc
+
+
+def _reader_read(timeout):
+    """Ask the open reader for one screen read. Returns the OCR lines."""
+    proc = _READER["proc"]
+    if proc is None or proc.poll() is not None:
+        _reader_start()
+    try:
+        _READER["proc"].stdin.write("read\n")
+        _READER["proc"].stdin.flush()
+    except (OSError, ValueError, AttributeError):
+        _reader_start()
+        try:
+            _READER["proc"].stdin.write("read\n")
+            _READER["proc"].stdin.flush()
+        except (OSError, ValueError, AttributeError) as exc:
+            _reader_stop()
+            raise ActionError("The screen reader did not start.") from exc
+    box = _READER["lines"]
+    end = time.time() + timeout
+    lines, error = [], ""
+    while True:
+        left = end - time.time()
+        try:
+            if left <= 0:
+                raise queue.Empty
+            line = box.get(timeout=left)
+        except queue.Empty:
+            _reader_stop()
+            raise ActionError("The screen reader took too long.") from None
+        if line is None:
+            _reader_stop()
+            raise ActionError("The screen reader stopped.")
+        if line == "@@END@@":
+            break
+        if line.startswith("@@ERROR@@ "):
+            error = line[len("@@ERROR@@ "):]
+        else:
+            lines.append(line)
+    if error and not lines:
+        raise ActionError(error)
+    return lines
 
 
 def same_model(a, b):
@@ -443,96 +522,6 @@ def same_model(a, b):
         text = str(name or "").strip().lower()
         return text if ":" in text else text + ":latest"
     return norm(a) == norm(b)
-
-
-def vision_model(base_url, names=None):
-    """The eye on the card: the owner's pick, else the best one. Else ""."""
-    if names is None:
-        names = model_names(base_url)
-    picks = (VISION_MODEL,) if VISION_MODEL else VISION_CHOICES
-    for want in picks:
-        if any(same_model(n, want) for n in names):
-            return want
-    return ""
-
-
-EYE_KEEP = "30m"       # keep the eye loaded between looks
-EYE_CTX = 4096         # same context in the warm and in every look
-
-
-def _eye_options(**extra):
-    """Options for the eye. The warm and every look must use the same ones,
-    or Ollama loads the vision model again (about two minutes from the card)."""
-    options = {
-        "temperature": 0.2,
-        "num_predict": 110,
-        "num_ctx": EYE_CTX,
-        "num_thread": max(4, os.cpu_count() or 4),
-    }
-    options.update(extra)
-    return options
-
-
-def warm_eye(base_url, timeout=300):
-    """Load the eye model now and keep it loaded. Returns its name or ""."""
-    eye = vision_model(base_url)
-    if not eye:
-        return ""
-    payload = {
-        "model": eye,
-        "prompt": "hi",
-        "stream": False,
-        "keep_alive": EYE_KEEP,
-        "options": _eye_options(num_predict=1),
-    }
-    req = urllib.request.Request(
-        base_url + "/api/generate",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            resp.read()
-    except (urllib.error.URLError, OSError):
-        return ""
-    return eye
-
-
-def look(base_url, prompt=None, timeout=300):
-    """Screenshot, then ask the vision model what it sees."""
-    eye = vision_model(base_url)
-    if not eye:
-        raise ActionError("The eye model is not on the card. Run: ollama pull "
-                          + VISION_CHOICES[0])
-    path = capture()
-    try:
-        image = base64.b64encode(path.read_bytes()).decode("ascii")
-    finally:
-        path.unlink(missing_ok=True)
-    payload = {
-        "model": eye,
-        "prompt": prompt or (
-            "This is a picture of a computer screen. Name the open apps and "
-            "read the main words that you can see. Two short sentences."),
-        "images": [image],
-        "stream": False,
-        "keep_alive": EYE_KEEP,
-        "options": _eye_options(),
-    }
-    req = urllib.request.Request(
-        base_url + "/api/generate",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8", "replace"))
-    except urllib.error.URLError as exc:
-        raise ActionError(f"Cannot reach Ollama: {exc}") from exc
-    text = (data.get("response") or "").strip()
-    if not text:
-        raise ActionError("The eye model said nothing.")
-    return text
 
 
 # -- web ----------------------------------------------------------------
@@ -1248,6 +1237,14 @@ def has_app(name):
     if simple in APPS or key in APPS:
         return True
     return _find_installed(key) is not None
+
+
+def warm_apps():
+    """Fill the app list now, so the first open order is quick."""
+    try:
+        _installed_apps()
+    except Exception:
+        pass
 
 
 def open_app(name):

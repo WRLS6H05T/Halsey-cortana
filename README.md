@@ -54,8 +54,7 @@ python desktop/halsey_chat.py --check       the server, the model and laptop con
 
 Halsey uses `HALSEY_URL` (default `http://127.0.0.1:11434`),
 `HALSEY_CHAT_MODEL`, `HALSEY_DEEP_MODEL`, `HALSEY_CODE_MODEL`,
-`HALSEY_EMBED_MODEL` and `HALSEY_VISION_MODEL` when you want to change the
-models. Both desktop apps can switch models by voice or text. Say
+`HALSEY_EMBED_MODEL` when you want to change the models. Both desktop apps can switch models by voice or text. Say
 `use qwen 3.5 9b`, `use gemma 4 12b` or `use qwen 2.5 coder 1.5b`. Say
 `auto model` to go back to the normal choice. Say `what models do you have`
 to hear the list. The newer models on the card are `qwen3.5:4b`,
@@ -78,7 +77,9 @@ reader built into Windows to read the window in front and the words on
 it, and that note goes with every question. So `look at the screen`,
 `what is on my screen` and questions about what you pulled up work at
 any time. Set `HALSEY_SCREEN_EVERY` to change the number of seconds. A
-locked or dark screen has no readable words, and Halsey says so.
+locked or dark screen has no readable words, and Halsey says so. One
+screen reader stays open in the background, so each read is quick and
+costs little.
 
 Cortana on the PC also listens through the microphone, like Halsey. The
 microphone starts with the window. Speak while it is open, or type in the
